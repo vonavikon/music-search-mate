@@ -891,7 +891,11 @@ _EXTRACT_OLD_RULES = [
     # the "variant" field (the prompt line changed, so the tripwire entry
     # follows it; the NEW set lines live separately in _EXTRACT_MOOD_LINES).
     '"target": {"artist": "...|null", "track": "...|null", "variant": "slowed|sped_up|nightcore|reverb|remix|acoustic|live|instrumental|extended|null"}',
-    '"reference": {"artist": "...|null", "track": "...|null", "source": "источник из запроса (фильм/игра/сериал/реклама, оригинальное написание)|null — только при intent=from_source"}',
+    # (24.11.2026) updated: the reference JSON line gained "original" and the
+    # source-for-similar clause (the «похожее» loop on a game soundtrack: the
+    # source of the reference is now extracted; the tripwire entry follows
+    # the line; the new rule is pinned in tests/test_similar_pipeline.py).
+    '"reference": {"artist": "...|null", "track": "...|null", "source": "фильм/игра/сериал/реклама, оригинальное написание|null — при intent=from_source всегда; при intent=similar только если референсный трек взят из фильма/игры/сериала (саундтрек)", "original": {"artist": "...|null", "track": "...|null"}}',
     '"sonic": {"tempo": "...|null", "instrumentation": "...|null", "dynamics": "...|null", "vocal_timbre": "...|null"}',
     '"association_candidates": [{"artist": "...", "track": "...", "rationale": "почему этот артист звучит похоже на референс"}]',
     '"queries": ["3-5 строк для ytsearch, ПРЕИМУЩЕСТВЕННО английский, оптимизированных под нахождение трека на YouTube"]',
@@ -1400,3 +1404,21 @@ async def test_mix_demote_fallback_when_pool_scarce():
     out = _mix_demote(out)
     assert len(out.candidates) == 3                 # nothing dropped
     assert out.candidates[out.best_index].video_id == "r0"  # real track won
+
+
+# ════ 8. Альбом-матчинг в скелете ранкера (кейс «london grammar soil») ════
+
+def test_rank_skeleton_album_rule():
+    """Правило альбома живёт в ОБЩЕМ хвосте ранкера (все интенты): короткое
+    слово из запроса = название альбома, титульный трек среди кандидатов ->
+    ok/high, не clarify. Кейс владельца 22.11: «london grammar soil»."""
+    from services.llm_search import (
+        SYSTEM_RANK,
+        SYSTEM_RANK_MOOD,
+        SYSTEM_RANK_SIMILAR,
+    )
+    for prompt in (SYSTEM_RANK, SYSTEM_RANK_MOOD, SYSTEM_RANK_SIMILAR):
+        assert "совпадает с названием АЛЬБОМА исполнителя" in prompt
+        assert "need_clarify=false" in prompt
+    # сигнатурный пример на месте
+    assert "Californian Soil" in SYSTEM_RANK

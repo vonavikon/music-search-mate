@@ -186,6 +186,18 @@ async def test_double_submit_no_race(app, recording, fake_config):
     assert len(recording.sent) >= 2
 
 
+# ════ общий кеш метаданных: ключ названия трека ════
+
+def test_meta_from_cache_reads_both_title_keys():
+    """Записи сайта в общей базе несут название под track (у сайта поле
+    MetaOut называется track, бот кладёт title): без запасного ключа бот
+    читал записи сайта с пустым названием."""
+    from bot.handler import _meta_from_cache
+    assert _meta_from_cache({"artist": "A", "title": "T"}).track == "T"
+    assert _meta_from_cache({"artist": "A", "track": "T"}).track == "T"
+    assert _meta_from_cache({"artist": "A"}).track == ""
+
+
 # ════ URL detection (Task 2: platform-agnostic) ════
 
 def test_looks_like_url_youtube():

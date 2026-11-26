@@ -155,13 +155,18 @@ async def test_init_sweeps_expired_rows(cache_dir):
 async def test_keys_carry_version_prefix_and_orphans_are_unreachable(cache_dir):
     k = search_cache.cache_key("query", "ru")
     assert k.startswith(f"v{search_cache.SCHEMA_VERSION}:")
-    assert k.startswith("v2:") and not k.startswith("v1:")
-    assert search_cache.SCHEMA_VERSION == 2  # (2026-11-18) rank-gen bump
+    assert k.startswith("v3:") and not k.startswith("v2:")
+    # (2026-11-24, v3, backlog 31) official preference guard + rank-tail
+    # demotion tags on the stored candidates, and the pick that follows the
+    # LLM's own candidate: an answer stored before them replayed the old
+    # order and could carry a lost pick (the reference ban re-pointed
+    # best_index by list position).
+    assert search_cache.SCHEMA_VERSION == 3
 
     # a row written under an OLD prefix (a pre-bump database) is orphaned:
-    # every current-form key hashes differently, so the v1 lookup can
+    # every current-form key hashes differently, so the current lookup can
     # never match it — the row is dead weight until the TTL sweep takes it
-    old_k = "v0:" + k[len("v2:"):]
+    old_k = "v2:" + k[len("v3:"):]
     assert old_k != k
     await search_cache.init()  # create the schema before the raw insert
     async with aiosqlite.connect(_db_file(cache_dir)) as raw:
@@ -364,3 +369,152 @@ async def test_guard_all_live_keeps_order(recent_deliveries):
     got = await search_cache.replay_guard(out, 42)
     assert got.best_index == 0
     assert got.candidates[0].video_id == "lv1"
+
+
+# ════ replay guard: rank-tail demotion tags (2026-11-24, backlog 31 review) ════
+# The live rank tail bans the similar reference and sinks live recordings BY
+# POSITION, scores untouched (ref_banned / live_demoted ride on the stored
+# candidate). The stored answer carries that order; the replay guards must
+# not undo it: a score sort pulled the reference (0.95, untouched) back
+# over the answer and the no-repeat shift could land on it.
+
+_TSFH = "Two Steps From Hell - Heart of Courage"
+_FAN_EDIT = _TSFH + " (Extended Version)"
+_LIVE_T = "Audiomachine - Guardians of Freedom (Live)"
+
+
+def _tagged(cands, **kw):
+    kw.setdefault("reference", {"artist": "Moby", "track": "Porcelain"})
+    return _out(candidates=cands, **kw)
+
+
+async def test_demotion_tags_survive_the_payload_roundtrip(cache_dir):
+    out = _tagged([
+        Candidate("aoff", _TSFH, "Two Steps From Hell", 300, 1, score=0.80),
+        Candidate("yref", "Porcelain", "Moby - Topic", 300, 1,
+                  score=0.95, ref_banned=True),
+        Candidate("zlive", _LIVE_T, "AudiomachineVEVO", 300, 1,
+                  score=0.90, is_noise=True, live_demoted=True),
+    ])
+    payload = search_cache.to_payload(out)
+    k = search_cache.cache_key("похожее на моби", "ru")
+    await search_cache.put(k, "ru", payload)
+    got = search_cache.from_payload(await search_cache.get(k))
+
+    assert {c.video_id: (c.ref_banned, c.live_demoted) for c in got.candidates} == {
+        "aoff": (False, False), "yref": (True, False), "zlive": (False, True)}
+
+
+async def test_guard_replay_keeps_banned_reference_and_live_last(recent_deliveries):
+    """The answer the rank tail stores — official best, then the live video
+    and the banned reference last with their scores — replays unchanged.
+    (25.11.2026: the reference sits BELOW the live video, the block order
+    of the rank tail's one key (is_reference, is_live); until then the
+    replay ordered the tail block by score and the 0.95 reference came
+    before the 0.90 live video.) The live demotion of the replay used to
+    pull the reference back over the answer, and the positional best
+    (index 0) then sat on it."""
+    out = _tagged([
+        Candidate("aoff", _TSFH, "Two Steps From Hell", 300, 1, score=0.80),
+        Candidate("bfan", _FAN_EDIT, "afrosmaximus", 300, 1, score=0.78),
+        Candidate("cv3", "Ivan Torrent - Human Legacy", "Ivan Torrent - Topic",
+                  300, 1, score=0.70),
+        Candidate("zlive", _LIVE_T, "AudiomachineVEVO", 300, 1,
+                  score=0.90, is_noise=True, live_demoted=True),
+        Candidate("yref", "Porcelain", "Moby - Topic", 300, 1,
+                  score=0.95, ref_banned=True),
+    ])
+    got = await search_cache.replay_guard(out, None)    # no user: only the live demotion runs
+    assert [c.video_id for c in got.candidates] == ["aoff", "bfan", "cv3", "zlive", "yref"]
+    assert got.candidates[got.best_index].video_id == "aoff"
+
+
+async def test_guard_replay_best_follows_its_candidate(recent_deliveries):
+    """A stored answer that still carries the reference above the pick (an
+    answer the rank tail could leave so before 25.11: its live demotion
+    re-sorted by score alone). The replay moves the reference to the very
+    tail, below the live video; the pick must follow its own candidate,
+    not its list position (index 1 is the official after the re-sort)."""
+    out = _tagged([
+        Candidate("yref", "Porcelain", "Moby - Topic", 300, 1,
+                  score=0.95, ref_banned=True),
+        Candidate("bfan", _FAN_EDIT, "afrosmaximus", 300, 1, score=0.85),
+        Candidate("aoff", _TSFH, "Two Steps From Hell", 300, 1, score=0.80),
+        Candidate("zlive", _LIVE_T, "AudiomachineVEVO", 300, 1,
+                  score=0.90, is_noise=True, live_demoted=True),
+    ], best_index=1)
+    got = await search_cache.replay_guard(out, None)
+    assert [c.video_id for c in got.candidates] == ["bfan", "aoff", "zlive", "yref"]
+    assert got.candidates[got.best_index].video_id == "bfan"
+
+
+@pytest.mark.parametrize("demoted", ["banned", "live"])
+async def test_guard_replay_shift_never_lands_on_demoted(recent_deliveries, demoted):
+    """No-repeat on replay: the stored best was delivered lately and the
+    only fresh candidate above the 0.45 trust bar is a tail-demoted upload
+    (the banned reference / a live video). It must not take the slot — the
+    honest repeat stands (the same skip as the choke point)."""
+    recent_deliveries["titles"] = [_TSFH]
+    tail = (Candidate("yref", "Porcelain", "Moby - Topic", 300, 1,
+                      score=0.95, ref_banned=True)
+            if demoted == "banned" else
+            Candidate("zlive", "Two Steps From Hell - Victory (Live)",
+                      "Two Steps From Hell", 300, 1,
+                      score=0.95, is_noise=True, live_demoted=True))
+    out = _tagged([
+        Candidate("aoff", _TSFH, "Two Steps From Hell", 300, 1, score=0.80),
+        Candidate("bfan", _FAN_EDIT, "afrosmaximus", 300, 1, score=0.78),
+        Candidate("cv3", "Ivan Torrent - Human Legacy", "Ivan Torrent - Topic",
+                  300, 1, score=0.30),
+        tail,
+    ])
+    got = await search_cache.replay_guard(out, 42)
+    assert got.candidates[got.best_index].video_id == "aoff"
+
+
+async def test_guard_replay_two_references_stay_last_and_never_take_the_shift(
+        recent_deliveries):
+    """(25.11.2026, backlog 31) A stored answer as the rank tail leaves it:
+    two studio records, then the live video, then TWO banned references
+    that outscore everything (0.95 / 0.90). The replay's re-sort must keep
+    both references last — after the live video, as the tail ordered them —
+    and the no-repeat shift, with both studio records delivered lately,
+    must fall back to the honest repeat instead of landing on a reference
+    or the live video."""
+    recent_deliveries["titles"] = [_TSFH, _FAN_EDIT]
+    out = _tagged([
+        Candidate("aoff", _TSFH, "Two Steps From Hell", 300, 1, score=0.80),
+        Candidate("bfan", _FAN_EDIT, "afrosmaximus", 300, 1, score=0.70),
+        Candidate("zlive", _LIVE_T, "AudiomachineVEVO", 300, 1,
+                  score=0.90, is_noise=True, live_demoted=True),
+        Candidate("r1", "Porcelain", "Moby - Topic", 300, 1,
+                  score=0.95, ref_banned=True),
+        Candidate("r2", "Honey", "Moby - Topic", 300, 1,
+                  score=0.90, ref_banned=True),
+    ])
+    got = await search_cache.replay_guard(out, 42)
+
+    assert [c.video_id for c in got.candidates] == ["aoff", "bfan", "zlive", "r1", "r2"]
+    assert got.candidates[got.best_index].video_id == "aoff"
+
+
+@pytest.mark.parametrize("delivered_lately", [False, True])
+async def test_guard_replay_keeps_a_live_pick_next_to_the_reference(
+        recent_deliveries, delivered_lately):
+    """(25.11.2026, backlog 31) The stored answer of the escape clause: a
+    live video and the banned reference only — the rank tail answered the
+    live one. On replay that pick keeps its slot: it IS live, but the only
+    non-live candidate is the reference, which must never receive the pick
+    (neither through the settle rule nor through the no-repeat shift when
+    the live pick was delivered lately)."""
+    recent_deliveries["titles"] = [_LIVE_T] if delivered_lately else []
+    out = _tagged([
+        Candidate("zlive", _LIVE_T, "AudiomachineVEVO", 300, 1,
+                  score=0.90, is_noise=True, live_demoted=True),
+        Candidate("yref", "Porcelain", "Moby - Topic", 300, 1,
+                  score=0.95, ref_banned=True),
+    ], best_index=0)
+    got = await search_cache.replay_guard(out, 42)
+
+    assert [c.video_id for c in got.candidates] == ["zlive", "yref"]
+    assert got.candidates[got.best_index].video_id == "zlive"

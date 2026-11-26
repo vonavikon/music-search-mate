@@ -73,6 +73,25 @@ def _storm_restart_needed(storm: dict, get_me_ok: bool,
     return bool(storm.get("count", 0) >= _STORM_TRIGGER and recent and get_me_ok)
 
 
+# The typing loop and the status pulse are skipped by the hang detector below as
+# long-lived helpers, so the 22.11 leak stayed invisible: six _upload_action loops
+# sent upload_document every 4.5 s for a day and a half. The skip stays as it was
+# (each loop is tied to its handler and capped now), but all three kinds are
+# counted: more of them than any sane traffic means handlers are leaking them again.
+_INDICATOR_LOOPS = ("_pulse", "_action_loop", "_upload_action")
+_INDICATOR_LOOPS_WARN = 12
+
+
+def _is_indicator_loop(name: str) -> bool:
+    return any(s in name for s in _INDICATOR_LOOPS)
+
+
+def _report_indicator_loops(count: int) -> None:
+    if count > _INDICATOR_LOOPS_WARN:
+        log.warning("watchdog: %d live indicator loops (typing/upload status); "
+                    "handlers are leaking them", count)
+
+
 async def _network_watchdog(app: Application) -> None:
     # black box for the silent-hang hunt (10.11): every pass snapshots the
     # pending task set; a task PENDING for 3 consecutive passes (3+ minutes)
@@ -96,10 +115,13 @@ async def _network_watchdog(app: Application) -> None:
         log.debug("watchdog ok: get_me=%s storm=%d", get_me_ok, _NET_STORM["count"])
         # hang black box
         seen_now: dict[int, int] = {}
+        indicators = 0
         for t in asyncio.all_tasks():
             if t.done() or t is asyncio.current_task():
                 continue
             name = repr(t.get_coro())
+            if _is_indicator_loop(name):
+                indicators += 1
             # NB: create_task_callback is PTB's wrapper for USER update
             # processing — it must stay VISIBLE (the 10.11 hang lives there)
             if any(s in name for s in ("_network_watchdog", "_pulse", "_action_loop",
@@ -114,6 +136,7 @@ async def _network_watchdog(app: Application) -> None:
                 log.warning("watchdog: task pending %d+ min: %s at %s",
                             seen_now[key], name[:120], " <- ".join(frames) or "?")
         prev_seen = seen_now
+        _report_indicator_loops(indicators)
 
 
 async def handle_error(update: object, context) -> None:

@@ -406,6 +406,58 @@ async def test_artist_from_title_split(monkeypatch):
     await svc.aclose()
 
 
+@pytest.mark.asyncio
+async def test_artist_from_title_channel_confirmed_split(monkeypatch):
+    """Кейс 20.11 («V $ X V PRiNCE - Не интересно»): Last.fm артиста не
+    знает, но левая часть сплита это сам (очищенный) канал -> сплит
+    принимается без getInfo-верификации; канал не совпал -> пусто."""
+    from services.metadata import MetadataService
+    svc = MetadataService("k")
+
+    async def fake_getinfo(artist):
+        return None
+    monkeypatch.setattr(svc, "_artist_getinfo", fake_getinfo)
+
+    assert await svc._artist_from_title(
+        "V $ X V PRiNCE - Не интересно",
+        channel_artist="V $ X V PRiNCE") == "V $ X V PRiNCE"
+    # регистр/пробелы/$ не мешают сравнению
+    assert await svc._artist_from_title(
+        "v $ x v prince - Не интересно",
+        channel_artist="V$X V PRiNCE") == "V$X V PRiNCE"
+    # левая часть НЕ канал и Last.fm молчит -> сплита нет
+    assert await svc._artist_from_title(
+        "Top 100 - Не интересно",
+        channel_artist="V $ X V PRiNCE") == ""
+    await svc.aclose()
+
+
+@pytest.mark.asyncio
+async def test_resolve_strips_artist_prefix_from_track(monkeypatch):
+    """Resolve-гигиена: у андеграундных артистов нет Last.fm-строки трека,
+    которая срезала бы префикс; теперь трек чистится локально после
+    channel-подтверждённого сплита («Artist - Track» -> «Track»)."""
+    from services.metadata import MetadataService
+    svc = MetadataService("k")
+
+    async def fake_getinfo(artist):
+        return None
+    monkeypatch.setattr(svc, "_artist_getinfo", fake_getinfo)
+
+    async def fake_lastfm(artist, track):
+        return {}
+    monkeypatch.setattr(svc, "_lastfm_getinfo", fake_lastfm)
+
+    info = {
+        "channel": "V $ X V PRiNCE",
+        "title": "V $ X V PRiNCE - Не интересно",
+    }
+    out = await svc.resolve(info, "iwuZ069Be-k")
+    assert out.artist == "V $ X V PRiNCE"
+    assert out.track == "Не интересно"
+    await svc.aclose()
+
+
 # ════ pretty_title ════
 
 class TestPrettyTitle:
@@ -504,3 +556,18 @@ class TestStripVersions:
         from services.metadata import _strip_versions
         assert _strip_versions("Upside Down") == "Upside Down"
         assert _strip_versions("Back in Black") == "Back in Black"
+
+    def test_clean_channel_official_vebo(self):
+        """Волна 18 сайта (п.2): канал «Deep Purple Official» уходил в
+        Last.fm как есть -> био/альбом/год пустые. Суффиксы канального
+        мусора режутся, настоящие имена не трогаются."""
+        from services.metadata import _clean_channel
+        assert _clean_channel("Deep Purple Official") == "Deep Purple"
+        assert _clean_channel("Deep Purple - Topic") == "Deep Purple"
+        assert _clean_channel("DaftPunkVEVO") == "DaftPunk"
+        assert _clean_channel("Artist - Official") == "Artist"
+        assert _clean_channel("Björk (Official)") == "Björk"
+        assert _clean_channel("Katy Perry (Official Video)") == "Katy Perry"
+        assert _clean_channel("Radiohead") == "Radiohead"
+        assert _clean_channel("AC/DC") == "AC/DC"
+        assert _clean_channel("") == "Unknown Artist"

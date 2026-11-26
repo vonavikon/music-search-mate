@@ -756,3 +756,213 @@ async def test_b1_sonar_rescue_resolves_reference_and_leads_discovery(bothub_cli
     best = out.candidates[out.best_index]
     assert best.video_id == "v1"
     assert out.candidates[-1].video_id == "v2"
+
+
+# ═══ 9. (24.11.2026) the reference's own source: the «похожее» loop ═══
+# The owner asked for "similar" to a Europa Universalis soundtrack cue (a fan
+# upload, uploader "DejvCz" in reference.artist) and kept getting other cues
+# of the same game: the source went into a discovery query and the ranker
+# rewarded "same game, main theme" with 1.0.
+
+def _src_c(vid, title, channel="Chan - Topic", views=100000):
+    return {"video_id": vid, "title": title, "channel": channel,
+            "duration": 240, "views": views}
+
+
+_EU_REF = {"artist": "DejvCz", "track": "Conflict in the Caribbean",
+           "source": "Europa Universalis 4",
+           "original": {"artist": "Andreas Waldetoft",
+                        "track": "Conflict in the Caribbean"}}
+
+
+def test_demote_same_source_moves_source_tracks_to_tail(caplog):
+    """«Europa Universalis IV» and «Europa Universalis 5» are ONE source (digits
+    and roman numerals are not source words): its tracks keep their order but
+    follow every other candidate, in both parallel lists."""
+    from services.pipelines.similar import demote_same_source
+    with caplog.at_level(logging.INFO, logger="bot.llm_search"):
+        filtered = [_src_c("eu1", "Europa Universalis IV Main Theme"),
+                    _src_c("g1", "England - Geoff Knorr (Civilization VI)"),
+                    _src_c("eu2", "Pain is Salvation | Europa Universalis 5 OST"),
+                    _src_c("g2", "Shogun 2 Main Theme - Richard Beddow")]
+        enriched = [dict(c, canonical_artist=c["video_id"]) for c in filtered]
+        f, e = demote_same_source(filtered, enriched, _EU_REF)
+    assert [c["video_id"] for c in f] == ["g1", "g2", "eu1", "eu2"]
+    assert [c["video_id"] for c in e] == ["g1", "g2", "eu1", "eu2"]
+    assert [c["canonical_artist"] for c in e] == ["g1", "g2", "eu1", "eu2"]
+    assert "reference's own source 'Europa Universalis 4'" in caplog.text
+
+
+def test_demote_same_source_noop_cases(caplog):
+    """No-op: no source; the "source" is the artist itself (a mislabelled band
+    name must not sink the band's own songs); no distinctive word in the
+    source; every candidate is from the source (they still deliver)."""
+    from services.pipelines.similar import demote_same_source
+    lz = [_src_c("a", "Led Zeppelin - Kashmir"), _src_c("b", "Led Zeppelin - Ten Years Gone")]
+    same = [_src_c("a", lz[0]["title"]), _src_c("b", lz[1]["title"])]
+    assert demote_same_source(lz, list(lz), {"artist": "Led Zeppelin", "track": "Stairway to Heaven"}) == (lz, lz)
+    band = {"artist": "Europa Band", "track": "The Game", "source": "Europa Band"}
+    assert demote_same_source(lz, list(lz), band) == (lz, lz)
+    short = {"artist": "X", "track": "T", "source": "Up"}
+    assert demote_same_source(lz, list(lz), short) == (lz, lz)
+    eu_only = [_src_c("eu1", "Europa Universalis IV Main Theme"),
+               _src_c("eu2", "Pain is Salvation | Europa Universalis 5 OST")]
+    assert demote_same_source(eu_only, list(eu_only), _EU_REF) == (eu_only, eu_only)
+    with caplog.at_level(logging.INFO, logger="bot.llm_search"):
+        demote_same_source(lz, list(lz), {"artist": "Led Zeppelin", "track": "Stairway to Heaven"})
+    assert "reference's own source" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_resolve_reference_sonar_question_names_source_and_uploader(monkeypatch):
+    """A fan upload of a soundtrack cue: Last.fm misses, the yt-dlp probe finds
+    nothing credible -> ONE sonar question that names the SOURCE and the
+    uploader, and the composer it returns becomes the canonical artist with
+    his empirical neighbors. (The old question named neither and the answer
+    was «исполнитель: Conflict».)"""
+    from services import llm_search as L
+    questions = []
+
+    async def fake_sonar(bothub, question, trace=None):
+        questions.append(question)
+        return {"artist": "Andreas Waldetoft", "track": "Conflict in the Caribbean",
+                "sure": True}
+
+    async def no_probe(queries, per_query=20, on_progress=None):
+        return []
+
+    monkeypatch.setattr(L, "_sonar_ground", fake_sonar)
+    monkeypatch.setattr(L, "search_metadata", no_probe)
+    svc = _MetaSvcQ89(matches=[], neighbors=["Geoff Knorr", "Richard Beddow"],
+                      canonical="Andreas Waldetoft")
+    out = await L._resolve_reference(_EU_REF, svc, bothub=object())
+    assert out["artist"] == "Andreas Waldetoft" and out["source"] == "sonar"
+    assert out["neighbors"] == ["Geoff Knorr", "Richard Beddow"]
+    assert out["source_title"] == "Europa Universalis 4"
+    assert len(questions) == 1
+    assert ("Conflict in the Caribbean" in questions[0]
+            and "Europa Universalis 4" in questions[0]
+            and "DejvCz" in questions[0]
+            and "Andreas Waldetoft" in questions[0]
+            and "композитор" in questions[0])
+    assert ("getSimilar", "Andreas Waldetoft") in svc.calls
+
+
+@pytest.mark.asyncio
+async def test_resolve_reference_original_confirmed_by_lastfm(monkeypatch):
+    """LLM#1 named the original artist: Last.fm confirms it on the track title
+    (the composer credit), so no sonar is spent and the listener-heavy cover
+    band is NOT taken."""
+    from services import llm_search as L
+
+    async def no_probe(queries, per_query=20, on_progress=None):
+        return []
+
+    async def no_sonar(bothub, question, trace=None):
+        raise AssertionError("sonar must not run when Last.fm confirms the original")
+
+    monkeypatch.setattr(L, "search_metadata", no_probe)
+    monkeypatch.setattr(L, "_sonar_ground", no_sonar)
+    svc = _MetaSvcQ89(matches=[{"artist": "Andreas Waldetoft", "listeners": 10},
+                               {"artist": "Some Cover Band", "listeners": 900000}],
+                      neighbors=["Geoff Knorr"], canonical="Andreas Waldetoft")
+    out = await L._resolve_reference(_EU_REF, svc, bothub=object())
+    assert out["artist"] == "Andreas Waldetoft" and out["source"] == "lastfm-track-search"
+    assert out["neighbors"] == ["Geoff Knorr"]
+
+
+@pytest.mark.asyncio
+async def test_resolve_reference_without_source_keeps_old_question_shape(monkeypatch):
+    """A plain song reference (no source, no original): the question has no
+    source clause and the resolved artist is taken from Last.fm as before."""
+    from services import llm_search as L
+    async def probe(queries, per_query=20, on_progress=None):
+        # no network in this test: the probe answers the Jennifer Connelly case
+        # (a non-musical context in reference.artist, the real singer's Topic channel)
+        return [{"video_id": "r1", "title": "Bobby Vee - Take Good Care of My Baby",
+                 "channel": "Bobby Vee - Topic", "duration": 150, "views": 900000}]
+
+    monkeypatch.setattr(L, "search_metadata", probe)
+    svc = _MetaSvcQ89(canonical="Bobby Vee")
+    out = await L._resolve_reference({"artist": "Jennifer Connelly", "track": "Take Good Care of My Baby"},
+                                     svc, bothub=None)
+    assert out["artist"] == "Bobby Vee" and out["source"] == "ytdlp-channel"
+    assert out["source_title"] == ""
+
+
+def test_prompts_carry_the_same_source_rules():
+    """LLM#1 returns the source (and the original) of a soundtrack reference
+    and keeps the source name out of its queries; the similar rank prompt
+    stops rewarding «same game»."""
+    assert '"original": {"artist"' in SYSTEM_EXTRACT
+    assert "reference.source" in SYSTEM_EXTRACT and "НЕ добавляй" in SYSTEM_EXTRACT
+    assert "ТОГО ЖЕ источника" in SYSTEM_RANK_SIMILAR
+    assert "«Та же игра»" in SYSTEM_RANK_SIMILAR
+    # the legacy combined prompt is kept verbatim (Stage 2a contract)
+    assert "ТОГО ЖЕ источника" not in __import__("services.llm_search", fromlist=["SYSTEM_RANK"]).SYSTEM_RANK
+
+
+@pytest.mark.asyncio
+async def test_similar_soundtrack_reference_keeps_own_source_out_of_rank(bothub_client):
+    """E2E: with the source known, the game's own tracks sit behind the other
+    candidates before the rank - the ranker's top-10 does not start with
+    «same game» - and the reference's composer, rescued by sonar, leads
+    discovery through his neighbors."""
+    from services.pipelines.similar import demote_same_source
+    bothub_client._sonar_model = "sonar"
+    svc = _MetaSvcQ89(matches=[], neighbors=["Geoff Knorr", "Richard Beddow"],
+                      canonical="Andreas Waldetoft")
+    captured = {}
+    extract = _extract_json(
+        intent="similar",
+        reference={"artist": "DejvCz", "track": "Conflict in the Caribbean",
+                   "source": "Europa Universalis 4"},
+        queries=["epic orchestral game soundtrack"])
+
+    async def spy_chat(system, user, max_tokens=None, trace=None,
+                       gen_name="llm", model=None):
+        captured.setdefault("calls", []).append((gen_name, system, user))
+        if gen_name == "llm-extract":
+            return extract
+        return {"ranked": [{"video_id": "v1", "score": 0.95, "rationale": "orchestral epic"},
+                           {"video_id": "v2", "score": 0.80, "rationale": "same style"},
+                           {"video_id": "v3", "score": 0.70, "rationale": "close"}],
+                "best_index": 0, "confidence": "high", "verdict": "ok",
+                "need_clarify": False, "clarify_question": ""}
+
+    eu = [_src_c("eu1", "Europa Universalis IV Main Theme", "Paradox Interactive"),
+          _src_c("eu2", "Pain is Salvation | Europa Universalis V OST", "Paradox Interactive"),
+          _src_c("eu3", "Europa Universalis 4 Conflict in Caribbean Soundtrack", "DejvCz")]
+    others = [_src_c("v1", "England (Civilization VI OST)", "Geoff Knorr - Topic"),
+              _src_c("v2", "Shogun 2 Main Theme", "Richard Beddow - Topic"),
+              _src_c("v3", "Age of Empires III Main Theme", "Stephen Rippy - Topic")]
+
+    with patch.object(bothub_client, "chat_json", side_effect=spy_chat):
+        with patch("services.llm_search.search_metadata") as mock_yt:
+            async def cap(queries, per_query=20, on_progress=None):
+                if per_query == 3:
+                    return []
+                captured["queries"] = list(queries)
+                return eu + others
+            mock_yt.side_effect = cap
+            with patch("services.llm_search._sonar_ground") as sg:
+                async def sg_hit(b, question, trace=None):
+                    return {"artist": "Andreas Waldetoft",
+                            "track": "Conflict in the Caribbean", "sure": True}
+                sg.side_effect = sg_hit
+                out = await search_candidates(
+                    "similar to Europa Universalis 4 Conflict in Caribbean Soundtrack - DejvCz",
+                    bothub_client, metadata_svc=svc)
+
+    payload = next(u for g, s, u in captured["calls"] if g == "llm-rank")
+    cand_lines = [line for line in payload.splitlines() if "video_id=" in line]
+    # the ranker sees the other candidates first and the game's tracks last
+    assert [line.split("video_id=")[1].split(" ")[0] for line in cand_lines][:3] == ["v1", "v2", "v3"]
+    assert all("Europa Universalis" not in line for line in cand_lines[:3])
+    assert sum("Europa Universalis" in line for line in cand_lines) == 3
+    assert "Источник: Europa Universalis 4" in payload   # the ranker is told whose source it is
+    assert captured["queries"][:2] == ["Geoff Knorr", "Richard Beddow"]
+    order = [c.video_id for c in out.candidates]
+    assert order[:3] == ["v1", "v2", "v3"], order
+    assert set(order[3:]) == {"eu1", "eu2", "eu3"}, order
+    assert out.candidates[out.best_index].video_id == "v1"

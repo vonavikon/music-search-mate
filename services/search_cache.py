@@ -57,7 +57,12 @@ log = logging.getLogger(__name__)
 # (2026-11-18) RANK_GEN: bumped whenever a wave changes ranking/delivery
 # semantics (officials-only, variants, provenance 17.11) - old cached
 # answers must die with the same deploy that ships the new behavior.
-SCHEMA_VERSION = 2
+# (2026-11-24, backlog 31) v3: the official preference guard for «похожее»,
+# the rank-tail demotion tags (ref_banned / live_demoted ride on the stored
+# candidates) and the pick that follows the LLM's own candidate (the
+# reference ban and the live demotion no longer re-point best_index by list
+# position) - an answer stored before them may carry a lost pick.
+SCHEMA_VERSION = 3
 _KEY_PREFIX = f"v{SCHEMA_VERSION}:"
 
 DEFAULT_TTL_DAYS = 30.0
@@ -152,6 +157,9 @@ _CANDIDATE_FIELDS = (
     "video_id", "title", "channel", "duration", "views",
     "score", "rationale", "is_noise", "match_score", "match_reasons",
     "source", "url", "fallback_url", "canonical_year", "canonical_album",
+    # (2026-11-24) rank-tail demotion tags: the replay guards below read
+    # them to keep the banned reference and live recordings last
+    "ref_banned", "live_demoted",
 )
 # Every SearchOut field except trace (a live SearchTrace object — never
 # serializable; a replayed answer carries none, which _finish_search
@@ -221,24 +229,53 @@ async def replay_guard(out, user_id: int | None):
 
 
 async def _demote_live(out) -> None:
-    """Live demotion, mirroring the legacy rank sort: noise-flagged live
-    candidates sink below studio records; best re-points to the first
-    non-live when the (post-sort) best slot is live. An explicitly
-    requested live version carries is_noise=False and stays put."""
-    from services.pipelines.legacy import LIVE_RE
+    """Live demotion, mirroring the rank tail (pipelines/legacy,
+    _rank_and_decide): noise-flagged live candidates sink below studio
+    records. An explicitly requested live version carries is_noise=False
+    and stays put.
 
+    (2026-11-24, backlog 31 review) what the rank tail demoted BY POSITION
+    also includes the banned similar reference (the ref_banned tag on the
+    stored candidate), whose score is untouched: a plain score sort here
+    pulled it back over a freshly stored answer.
+
+    (2026-11-25, backlog 31) the rank tail now sorts by ONE key and
+    settles the pick by rule; the replay mirrors both, so a replayed
+    answer is the stored answer:
+      - key (is_reference, is_live, -score): studio records, then live
+        recordings, then the banned reference — the reference is last;
+      - pick: one that is the reference steps down to the first
+        non-reference; one that is live to the first candidate that is
+        neither (a live pick with no such candidate keeps its slot — the
+        escape clause); else the pick keeps its own slot."""
+    from services.pipelines.legacy import LIVE_RE, _is_live_channel
+
+    # Канальная половина детектора — как в live demotion основного
+    # пайплайна (инцидент 14.11: pendulumlive с чистым title): title-маркер
+    # ИЛИ слитный live-канал.
     def _live(c) -> bool:
         return bool(getattr(c, "is_noise", False)) and bool(
-            LIVE_RE.search(c.title or ""))
+            LIVE_RE.search(c.title or "") or _is_live_channel(c.channel or ""))
+
+    def _ref(c) -> bool:
+        return bool(getattr(c, "ref_banned", False))
 
     ranked = out.candidates or []
     live_n = sum(1 for c in ranked if _live(c))
     if not live_n or live_n == len(ranked):
         return  # nothing to sink / nothing to sink BELOW
-    ranked.sort(key=lambda c: (1 if _live(c) else 0, -c.score))
-    if 0 <= out.best_index < len(ranked) and _live(ranked[out.best_index]):
-        out.best_index = next(
-            (i for i, c in enumerate(ranked) if not _live(c)), out.best_index)
+    best = (ranked[out.best_index]
+            if 0 <= out.best_index < len(ranked) else None)
+    ranked.sort(key=lambda c: (1 if _ref(c) else 0, 1 if _live(c) else 0, -c.score))
+    if best is not None:
+        pick = best
+        if _ref(pick):
+            pick = next((c for c in ranked if not _ref(c)), pick)
+        if _live(pick):
+            pick = next((c for c in ranked
+                         if not _ref(c) and not _live(c)), pick)
+        out.best_index = next((i for i, c in enumerate(ranked) if c is pick),
+                              out.best_index)
     log.info("search cache replay: live demotion moved %d live candidate(s) "
              "below %d studio record(s)", live_n, len(ranked) - live_n)
 
@@ -248,8 +285,13 @@ async def _shift_recent(out, user_id: int | None) -> None:
     point: when the stored best was delivered recently to THIS user (the
     cache is shared, deliveries are not), shift to the first fresh
     candidate with score >= _FRESH_MIN_SCORE; an honest repeat otherwise.
-    this_track is exempt — an explicit track ask is an explicit wish."""
-    from services.llm_search import _title_tokens, _same_record
+    this_track is exempt — an explicit track ask is an explicit wish.
+
+    (2026-11-24, backlog 31 review) a candidate the rank tail demoted by
+    position (the banned reference, a live recording) keeps its score and
+    can sit first among the fresh ones — it never takes the slot (the
+    same skip as the choke point)."""
+    from services.llm_search import _is_tail_demoted, _title_tokens, _same_record
     from services.pipelines import _normalize_intent
     from services.store import get_recent_best_titles
 
@@ -275,7 +317,8 @@ async def _shift_recent(out, user_id: int | None) -> None:
         return
     fresh_i = next(
         (i for i, c in enumerate(out.candidates)
-         if not _recently_delivered(c.title) and c.score >= _FRESH_MIN_SCORE),
+         if not _recently_delivered(c.title) and c.score >= _FRESH_MIN_SCORE
+         and not _is_tail_demoted(c)),
         None)
     if fresh_i is not None:
         log.info("search cache replay: no-repeat shift '%s' -> '%s'",

@@ -6,6 +6,7 @@ project where temp files did exactly that). URL fast path: extract_url_meta
 plus download_audio(url) handles links without touching the LLM.
 """
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -14,9 +15,10 @@ import shutil
 import sys
 import tempfile
 import time
+from collections.abc import AsyncIterator
 from pathlib import Path
 from config import TEMP_DIR
-from services.observability import CircuitBreaker
+from services.observability import CircuitBreaker, emit_external, emit_gauge
 
 _log = logging.getLogger("bot.media")
 
@@ -92,6 +94,30 @@ def ytdlp_stats() -> dict:
     total = _YTDLP_OK + _YTDLP_FAIL
     return {"ok": _YTDLP_OK, "fail": _YTDLP_FAIL,
             "error_rate": (_YTDLP_FAIL / total) if total else 0.0}
+
+
+@contextlib.asynccontextmanager
+async def _slot(sem: asyncio.Semaphore) -> AsyncIterator[None]:
+    """Слот семафора загрузок с хуками тех-метрик (волна 45-3): ожидание
+    слота и работа в нём видны гейджам msm_ytdlp_waiting/msm_ytdlp_active
+    (подписчик — web/metrics.py; в процессе без веб-слоя хуки пусты, и это
+    прозрачный async with). Хуки не бросают и не меняют порядок acquire/
+    release; отмена ожидания (CancelledError в acquire) корректно снимает
+    ожидание через внешний finally."""
+    emit_gauge("ytdlp_waiting", 1)
+    acquired = False
+    try:
+        async with sem:
+            acquired = True
+            emit_gauge("ytdlp_waiting", -1)
+            emit_gauge("ytdlp_active", 1)
+            try:
+                yield
+            finally:
+                emit_gauge("ytdlp_active", -1)
+    finally:
+        if not acquired:
+            emit_gauge("ytdlp_waiting", -1)
 
 
 async def _run_ytdlp(args, timeout: int, on_progress=None):
@@ -299,17 +325,25 @@ class MediaService:
                   Path(mp4_path).stat().st_size)
         return mp4_path, info
 
-    async def download_audio(self, url: str,
-                             on_progress=None) -> tuple[str, str | None, dict]:
+    async def download_audio(self, url: str, on_progress=None,
+                             net_args: list | None = None) -> tuple[str, str | None, dict]:
         """Returns (m4a_path, thumb_path | None, info_dict).
         url is the full video/track URL (YouTube, SoundCloud, etc.).
+        net_args: the yt-dlp network flags to run with. None (default) is the
+        shared YouTube set (_ytdlp_net_args: the cookie file and the EJS
+        solver). [] is a track opened by a link to another platform (the
+        site, backlog 7): the YouTube flags never travel there.
         info_dict comes from {id}.info.json (yt-dlp --write-info-json): artist/track/
         album/release_date/thumbnails. Note: --dump-json won't do - it implies
         simulate and no audio is created. --write-info-json writes the file on a real download."""
         global _YTDLP_OK, _YTDLP_FAIL
+        # волна 45-3: время/исход загрузки — в тех-метрики (нейтральный хук;
+        # длительность с ожиданием слота — очередь видна отдельными гейджами)
+        _t0 = time.perf_counter()
         # circuit breaker: when yt-dlp is dead (rate-limit/403 wave) fail fast
         # instead of waiting out the 180s timeout on each of 3+ candidates in a row.
         if self._breaker.is_open:
+            emit_external("ytdlp_download", "circuit_open", time.perf_counter() - _t0)
             raise RuntimeError("yt-dlp circuit open — download skipped (degraded)")
         # unique subfolder per download: with max_concurrent=2 two parallel downloads
         # from different chats don't pick up each other's files (TEMP_DIR.iterdir race)
@@ -333,21 +367,23 @@ class MediaService:
             "--write-info-json",
             "-o", outtmpl, url,
         ]
-        # Cookies + EJS solver via the shared helper (see _ytdlp_net_args).
-        args[1:1] = self._ytdlp_net_args()
+        # Cookies + EJS solver via the shared helper (see _ytdlp_net_args),
+        # or the caller's own set: [] for a link to another platform.
+        args[1:1] = self._ytdlp_net_args() if net_args is None else list(net_args)
 
         # Same fix as for video: swap --no-progress for --progress when a live
         # callback is set (otherwise [download] X% is not printed at all).
         if on_progress:
             args = [a for a in args if a != "--no-progress"] + ["--progress"]
         args[1:1] = ["--newline"]  # line-by-line [download] X%
-        async with self._sem:
+        async with _slot(self._sem):
             try:
                 rc, stderr = await _run_ytdlp(args, 180, on_progress)
             except asyncio.TimeoutError:
                 _YTDLP_FAIL += 1
                 self._breaker.record_failure()
                 shutil.rmtree(dl_dir, ignore_errors=True)  # garbage doesn't wait for TTL
+                emit_external("ytdlp_download", "timeout", time.perf_counter() - _t0)
                 raise RuntimeError(f"yt-dlp timeout for {url}")
 
         # With --audio-format m4a yt-dlp creates a .m4a file named after the id in the URL
@@ -381,13 +417,14 @@ class MediaService:
             retry[j + 1] = "320K"
             # the retry used to run without a timeout and outside the semaphore —
             # a hung yt-dlp stalled _send_track forever (the "54 min" incident)
-            async with self._sem:
+            async with _slot(self._sem):
                 try:
                     rc2, _ = await _run_ytdlp(retry, 180)
                 except asyncio.TimeoutError:
                     _YTDLP_FAIL += 1
                     self._breaker.record_failure()
                     shutil.rmtree(dl_dir, ignore_errors=True)  # garbage doesn't wait for TTL
+                    emit_external("ytdlp_download", "timeout", time.perf_counter() - _t0)
                     raise RuntimeError(f"yt-dlp mp3-fallback timeout for {url}")
             rc = rc or rc2
             _scan()
@@ -397,6 +434,7 @@ class MediaService:
             _YTDLP_FAIL += 1
             self._breaker.record_failure()
             shutil.rmtree(dl_dir, ignore_errors=True)  # garbage doesn't wait for TTL
+            emit_external("ytdlp_download", "error", time.perf_counter() - _t0)
             raise RuntimeError(f"yt-dlp failed for {url}: {tail}")
 
         info: dict = {}
@@ -413,6 +451,7 @@ class MediaService:
             info = {"id": url.rsplit("=", 1)[-1] if "=" in url else url}
         _YTDLP_OK += 1
         self._breaker.record_success()
+        emit_external("ytdlp_download", "ok", time.perf_counter() - _t0)
         # temp size is a metric: TTL-cleanup keeps temp from growing unbounded.
         try:
             size_kb = Path(m4a_path).stat().st_size / 1024
@@ -422,15 +461,23 @@ class MediaService:
             pass
         return m4a_path, (thumb_path if thumb_path and Path(thumb_path).exists() else None), info
 
-    async def extract_url_meta(self, url: str) -> dict | None:
+    async def extract_url_meta(self, url: str,
+                               net_args: list | None = None) -> dict | None:
         """Video metadata by direct URL (no download). For the URL fast-path.
 
-        Returns {video_id, title, channel, duration} or None on failure.
+        Returns {video_id, title, channel, duration, extractor, artist,
+        track} or None on failure. artist and track are what the extractors
+        of other platforms fill (2026-11-25, the site's track links, backlog
+        7); for a YouTube video both are empty strings.
         The existing download_audio then works from video_id — minimal new code.
-        """
+        net_args: see download_audio ([] = a link to another platform, no
+        YouTube cookie file and no EJS solver)."""
+        net = self._ytdlp_net_args() if net_args is None else list(net_args)
         args = [_YTDLP_BIN, "--socket-timeout", "30", "--dump-json", "--no-playlist",
-                "--no-warnings", *self._ytdlp_net_args(), url]
-        async with self._sem:
+                "--no-warnings", *net, url]
+        # волна 45-3: время/исход extract-пробы — в тех-метрики (нейтральный хук)
+        _t0 = time.perf_counter()
+        async with _slot(self._sem):
             proc = await asyncio.create_subprocess_exec(
                 *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
             )
@@ -439,23 +486,31 @@ class MediaService:
             except asyncio.TimeoutError:
                 proc.kill()
                 await proc.wait()
+                emit_external("ytdlp_extract", "timeout", time.perf_counter() - _t0)
                 return None
         if proc.returncode != 0 or not out:
+            emit_external("ytdlp_extract", "error", time.perf_counter() - _t0)
             return None
         first = out.decode(errors="ignore").strip().splitlines()[0]
         try:
             info = json.loads(first)
         except json.JSONDecodeError:
+            emit_external("ytdlp_extract", "error", time.perf_counter() - _t0)
             return None
-        vid = info.get("id") or ""
+        # yt-dlp names it "id"; "video_id" is accepted for a stub or a replay
+        vid = (info.get("id") or info.get("video_id") or "") if isinstance(info, dict) else ""
         if not vid:
+            emit_external("ytdlp_extract", "error", time.perf_counter() - _t0)
             return None
+        emit_external("ytdlp_extract", "ok", time.perf_counter() - _t0)
         return {
             "video_id": vid,
             "title": (info.get("title") or "").strip(),
             "channel": (info.get("uploader") or info.get("channel") or "").strip(),
             "duration": info.get("duration") or 0,
             "extractor": (info.get("extractor") or "").strip(),
+            "artist": (info.get("artist") or "").strip(),
+            "track": (info.get("track") or "").strip(),
         }
 
 

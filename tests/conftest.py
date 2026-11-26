@@ -9,6 +9,39 @@ from telegram.request import BaseRequest
 
 from config import Config
 
+# --- Тесты сайта: tests/web и tests/test_remote_meta_cache.py -------------------
+# Код сайта (web/pipeline.py и ещё 16 модулей) в git не лежит, а тесты его лежат.
+# В чистом клоне и в CI сборка падала на импорте (35 ошибок с 11.11.2026), и из-за
+# этого не выполнялся ни один тест, включая тесты бота. Когда код сайта есть на
+# диске, тесты собираются как раньше; когда нет, они пропускаются, и об этом
+# пишется строка в итог. Пропадает нужда в этом блоке, когда код сайта попадёт в git.
+import importlib.util as _importlib_util
+
+_SITE_SENTINEL = "web.pipeline"
+_SITE_TESTS = ("tests/web", "tests/test_remote_meta_cache.py")
+
+
+def _site_code_present() -> bool:
+    try:
+        return _importlib_util.find_spec(_SITE_SENTINEL) is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def pytest_ignore_collect(collection_path, config):
+    if _site_code_present():
+        return None
+    in_tests = collection_path.parent.name == "tests"
+    if in_tests and collection_path.name in ("web", "test_remote_meta_cache.py"):
+        return True
+    return None
+
+
+def pytest_terminal_summary(terminalreporter, exitstatus, config):
+    if not _site_code_present():
+        terminalreporter.write_line(
+            "тесты сайта не собирались, кода сайта нет на диске: " + ", ".join(_SITE_TESTS))
+
 
 @dataclass
 class RecordedMessage:

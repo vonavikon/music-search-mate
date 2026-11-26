@@ -11,6 +11,20 @@ TEMP_DIR = BASE_DIR / "temp"
 LOGS_DIR = BASE_DIR / "logs"
 DB_PATH = DATA_DIR / "music-search.db"
 
+# Хосты, по которым бот готов ходить по ссылке из сообщения: фильтр от
+# запросов внутрь контейнера (только музыкальные площадки, поддомены тоже).
+# Политика одна для бота и сайта: services/url_policy.py.
+URL_ALLOWED_HOSTS_DEFAULT = (
+    "youtube.com", "youtu.be", "music.youtube.com",
+    "soundcloud.com", "bandcamp.com", "vk.com", "vk.ru", "vk.video",
+    "music.vk.com",
+)
+# Хосты, из которых сайт открывает карточку по ссылке в поле поиска (бэклог
+# п. 7): те же площадки, кроме YouTube, его видео ходят своим путём по
+# идентификатору видео.
+LINK_HOSTS = ("soundcloud.com", "bandcamp.com", "vk.com", "vk.ru",
+              "vk.video", "music.vk.com")
+
 
 @dataclass(frozen=True)
 class Config:
@@ -131,8 +145,8 @@ def load_config() -> Config:
         sends_daily_limit=int(os.getenv("SENDS_DAILY_LIMIT", "100")),
         url_allowed_hosts=tuple(h.strip().lower() for h in
                                 os.getenv("URL_ALLOWED_HOSTS",
-                                          "youtube.com,youtu.be,music.youtube.com,"
-                                          "soundcloud.com,bandcamp.com,vk.com").split(",") if h.strip()),
+                                          ",".join(URL_ALLOWED_HOSTS_DEFAULT)).split(",")
+                                if h.strip()),
         data_retention_days=int(os.getenv("DATA_RETENTION_DAYS", "180")),
     )
 

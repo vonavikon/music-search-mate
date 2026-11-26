@@ -25,9 +25,27 @@ from dataclasses import dataclass
 import httpx
 
 from config import TEMP_DIR
+from services.observability import emit_external
 
 _log = logging.getLogger("bot.metadata")
 _TIMEOUT = httpx.Timeout(10.0, connect=5.0)
+
+
+async def _obs_ext(call: str, fn, *args):
+    """Волна 45-3: обёртка внешнего вызова для тех-метрик — время и исход
+    уходят в нейтральный хук observability.emit_external (подписчик
+    web/metrics.py; без веб-слоя — no-op). Поведение не меняет никак:
+    исключение проходит насквозь (исход 'error'), успех — 'ok'; методы,
+    глотающие сетевые ошибки внутри себя, честно считаются 'ok' (ответ
+    получен), их тайминги всё равно верны."""
+    t0 = time.perf_counter()
+    try:
+        out = await fn(*args)
+    except Exception:
+        emit_external(call, "error", time.perf_counter() - t0)
+        raise
+    emit_external(call, "ok", time.perf_counter() - t0)
+    return out
 
 # MusicBrainz ws/2 is open and keyless but REQUIRES a descriptive User-Agent
 # (the public service etiquette: contact info so abuse can be reported).
@@ -55,11 +73,25 @@ class MetaOut:
         return bool(self.artwork_path)
 
 
+def _slug(s: str) -> str:
+    """Нормализация для сравнения «левая часть сплита == канал»: нижний
+    регистр, только буквоцифры (латиница/кириллица), пробелы схлопнуты.
+    Сравнение глухо к $/#/пунктуации в именах артистов (V $ X V PRiNCE)."""
+    return "".join(ch for ch in (s or "").lower() if ch.isalnum())
+
+
 def _clean_channel(ch: str) -> str:
-    """Fallback artist from the channel name when yt-dlp gave no canonical one. Strips '- Topic'."""
+    """Fallback artist from the channel name when yt-dlp gave no canonical
+    one. Strips channel-title litter: '- Topic', 'Official', 'VEVO' and
+    bracketed '(Official)'. Волна 18 сайта (п.2): канал «Deep Purple
+    Official» уходил в Last.fm как есть -> artist.getinfo промах, карточка
+    без био/альбома/года; теперь суффиксы режутся до каскада."""
     if not ch:
         return "Unknown Artist"
     ch = re.sub(r"\s*[-–—]\s*topic\s*$", "", ch, flags=re.I)
+    # «Artist - Official» / «Artist Official» / «ArtistVEVO» / «(Official)»
+    ch = re.sub(r"\(\s*(official|vevo)[^)]*\)\s*$", "", ch, flags=re.I)
+    ch = re.sub(r"\s*[-–—]?\s*(official|vevo)\s*$", "", ch, flags=re.I)
     ch = ch.strip(" -–—|")
     return ch or "Unknown Artist"
 
@@ -355,12 +387,17 @@ class MetadataService:
     async def aclose(self):
         await self._http.aclose()
 
-    async def _artist_from_title(self, raw_title: str) -> str:
+    async def _artist_from_title(self, raw_title: str,
+                                 channel_artist: str = "") -> str:
         """"Metrik - Gravity" -> "Metrik", with the artist verified via artist.getInfo
         (canonical name; junk left parts ("Various Artists", "Best of") are
         filtered by _is_pseudo_artist). Empty = no guess.
         The "Track by Artist" form splits with the same validation (case:
-        "Freestate by Depeche Mode" -> the Dameonryan channel became the artist)."""
+        "Freestate by Depeche Mode" -> the Dameonryan channel became the artist).
+        channel_artist (20.11, obscure-artists hygiene): when getInfo has
+        never heard of the left part BUT it IS the cleaned channel name, the
+        uploader confirms the identity -> accept the split without Last.fm
+        (case: "V $ X V PRiNCE - Не интересно")."""
         m_by = re.match(r"^(.{2,60}?)\s+by\s+([A-ZА-ЯЁ][\w&.'’\- ]{1,40})\s*$",
                         raw_title)
         if " - " in raw_title:
@@ -382,6 +419,8 @@ class MetadataService:
                 return info["artist"]
         except Exception:
             pass
+        if channel_artist and _slug(left) == _slug(channel_artist):
+            return channel_artist
         return ""
 
     async def resolve(self, info: dict, video_id: str) -> MetaOut:
@@ -408,10 +447,19 @@ class MetadataService:
         sources = ["ytdlp"]  # trace: which layers contributed canonical data
 
         if not artist_from_content_id and self._lastfm_key:
-            guessed = await self._artist_from_title(raw_track or "")
+            guessed = await self._artist_from_title(raw_track or "",
+                                                    channel_artist=artist)
             if guessed:
                 artist = guessed
                 sources.append("title-split")
+                # hygiene: obscure artists have no Last.fm track row to
+                # canonicalize the title, so the "Artist - " prefix stays in
+                # the track (case 20.11: track="V $ X V PRiNCE - Не
+                # интересно") - strip it locally, the split already proved
+                # the prefix is the artist, not a part of the song name
+                pref = artist + " - "
+                if track.startswith(pref):
+                    track = track[len(pref):].strip() or track
 
         # --- layer 2: Last.fm (if key present) ---
         if self._lastfm_key and artist and track and artist != "Unknown Artist":
@@ -468,7 +516,7 @@ class MetadataService:
         artwork_url = ""
         if artist and track and artist != "Unknown Artist":
             try:
-                it = await self._itunes_resolve(artist, track, video_id)
+                it = await _obs_ext("itunes", self._itunes_resolve, artist, track, video_id)
                 artwork_path = it.get("artwork_path")
                 artwork_url = it.get("artwork_url") or ""
                 if it.get("track"):
@@ -512,7 +560,7 @@ class MetadataService:
         cached, hit = self._cache.get(key)
         if hit:
             return cached
-        result = await self._lastfm_getinfo_uncached(artist, track)
+        result = await _obs_ext("lastfm", self._lastfm_getinfo_uncached, artist, track)
         self._cache.put(key, result)
         return result
 
@@ -568,7 +616,7 @@ class MetadataService:
         cached, hit = self._cache.get(key)
         if hit:
             return cached
-        result = await self._artist_toptags_uncached(artist)
+        result = await _obs_ext("lastfm", self._artist_toptags_uncached, artist)
         self._cache.put(key, result)
         return result
 
@@ -600,7 +648,7 @@ class MetadataService:
         cached, hit = self._cache.get(key)
         if hit:
             return cached
-        result = await self._artist_getinfo_uncached(artist)
+        result = await _obs_ext("lastfm", self._artist_getinfo_uncached, artist)
         self._cache.put(key, result)
         return result
 
@@ -640,7 +688,7 @@ class MetadataService:
         cached, hit = self._cache.get(key)
         if hit:
             return cached
-        result = await self._similar_artists_uncached(artist, limit)
+        result = await _obs_ext("lastfm", self._similar_artists_uncached, artist, limit)
         self._cache.put(key, result)
         return result
 
@@ -683,7 +731,7 @@ class MetadataService:
         cached, hit = self._cache.get(key)
         if hit:
             return cached
-        result = await self._track_search_uncached(track, limit)
+        result = await _obs_ext("lastfm", self._track_search_uncached, track, limit)
         self._cache.put(key, result)
         return result
 
@@ -720,6 +768,70 @@ class MetadataService:
             _log.debug("track.search skipped: %s", str(e)[:100])
             return []
 
+    async def album_tracks(self, artist: str, album: str) -> list[dict]:
+        """В.25, п.11а владельца (тыльная сторона обложки сайта):
+        album.getInfo — треклист альбома [{rank, name, duration}] в порядке
+        пластинки (rank из @attr.rank Last.fm, иначе порядковый номер;
+        duration — секунды или None, когда Last.fm её не знает). [] на
+        промах/без ключа; ответ кешируется на сутки тем же _TTLCache —
+        повторные карточки того же альбома не ходят в Last.fm."""
+        if not self._lastfm_key or not (artist or "").strip() \
+                or not (album or "").strip():
+            return []
+        key = ("albumtracks", artist.strip().lower(), album.strip().lower())
+        cached, hit = self._cache.get(key)
+        if hit:
+            return cached
+        result = await _obs_ext("lastfm", self._album_tracks_uncached, artist, album)
+        self._cache.put(key, result)
+        return result
+
+    async def _album_tracks_uncached(self, artist: str, album: str) -> list[dict]:
+        try:
+            r = await self._http.get(
+                "https://ws.audioscrobbler.com/2.0/",
+                params={
+                    "method": "album.getInfo",
+                    "api_key": self._lastfm_key,
+                    "artist": artist,
+                    "album": album,
+                    "autocorrect": "0",
+                    "format": "json",
+                },
+            )
+            if r.status_code != 200:
+                return []
+            data = r.json()
+            if "error" in data:
+                return []
+            tracks = data.get("album", {}).get("tracks", {}).get("track") or []
+            if isinstance(tracks, dict):  # ответ из одного трека
+                tracks = [tracks]
+            out = []
+            for i, t in enumerate(tracks, 1):
+                if not isinstance(t, dict):
+                    continue
+                name = (t.get("name") or "").strip()
+                if not name:
+                    continue
+                rank = i  # @attr.rank — номер трека в альбоме; иначе порядок ответа
+                try:
+                    attr_rank = int((t.get("@attr") or {}).get("rank") or 0)
+                    if attr_rank > 0:
+                        rank = attr_rank
+                except (TypeError, ValueError):
+                    pass
+                try:
+                    dur = int(t.get("duration") or 0)
+                    duration = dur if dur > 0 else None
+                except (TypeError, ValueError):
+                    duration = None
+                out.append({"rank": rank, "name": name, "duration": duration})
+            return out
+        except Exception as e:
+            _log.debug("album.getInfo skipped: %s", str(e)[:100])
+            return []
+
     async def tag_top_tracks(self, tag: str, limit: int = 6) -> list[dict]:
         """tag.gettoptracks: the empirical pool for intent=mood — the real
         tracks a Last.fm community tag stands for ("running", "sad"), instead
@@ -732,7 +844,7 @@ class MetadataService:
         cached, hit = self._cache.get(key)
         if hit:
             return cached
-        result = await self._tag_top_tracks_uncached(tag, limit)
+        result = await _obs_ext("lastfm", self._tag_top_tracks_uncached, tag, limit)
         self._cache.put(key, result)
         return result
 
@@ -793,7 +905,7 @@ class MetadataService:
         cached, hit = self._cache.get(key)
         if hit:
             return cached
-        result = await self._get_artist_bands_uncached(name)
+        result = await _obs_ext("musicbrainz", self._get_artist_bands_uncached, name)
         self._cache.put(key, result)
         return result
 
@@ -849,7 +961,7 @@ class MetadataService:
         file_cache records (created before artwork_url existed, it's empty).
         Returns the artwork URL or ""."""
         try:
-            it = await self._itunes_resolve(artist, track, video_id)
+            it = await _obs_ext("itunes", self._itunes_resolve, artist, track, video_id)
             return it.get("artwork_url") or ""
         except Exception as e:
             _log.debug("refetch_artwork skipped: %s", str(e)[:100])

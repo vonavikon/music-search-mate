@@ -23,6 +23,12 @@ log = logging.getLogger("services.search")
 _SEARCH_TIMEOUT = 60.0      # ytsearch: socket_timeout=30, retries=3
 _SEARCH_SC_TIMEOUT = 18.0   # scsearch (fallback phase): no longer on the main path
 _ENRICH_TIMEOUT = 45.0      # full extract_info: socket_timeout=20, retries=2
+# One cap for the WHOLE enrich stage. The top-N candidates are enriched in
+# parallel, so the stage lasts as long as the slowest of them: up to
+# _ENRICH_TIMEOUT plus two Last.fm calls. A candidate not finished by the
+# cap goes on with whatever metadata it has collected (often none): the
+# ranker then sees its YouTube title/channel only.
+_ENRICH_STAGE_TIMEOUT = 12.0
 # (2026-11-14) Incident 13.11 "F1 The Movie": the exact-title query (FIRST in
 # LLM#1's list) was still in flight when descriptive queries filled the pool
 # to _POOL_TARGET; the early-exit cancel threw its result away and the user
@@ -334,7 +340,8 @@ async def enrich_candidates(
     loop = asyncio.get_running_loop()
 
     async def enrich_one(c: dict) -> dict:
-        c = dict(c)  # don't mutate the original
+        # c is a copy owned by enrich_candidates, filled in place: a
+        # candidate cut off by the stage cap keeps what it already collected
         url = c.get("url") or f"https://www.youtube.com/watch?v={c['video_id']}"
 
         # layer 1: yt-dlp extract_info (no download) → artist/track/album/year
@@ -379,12 +386,28 @@ async def enrich_candidates(
 
         return c
 
-    # enrich the top-N in parallel
+    # enrich the top-N in parallel under one stage cap
     enriched = list(candidates)
     if top_n > 0:
-        top_tasks = [enrich_one(c) for c in enriched[:top_n]]
-        top_results = await asyncio.gather(*top_tasks)
-        enriched[:top_n] = top_results
+        copies = [dict(c) for c in enriched[:top_n]]  # the originals are never mutated
+        top_tasks = [asyncio.ensure_future(enrich_one(c)) for c in copies]
+        try:
+            done, pending = await asyncio.wait(top_tasks, timeout=_ENRICH_STAGE_TIMEOUT)
+        except asyncio.CancelledError:
+            for t in top_tasks:  # the search itself was cancelled: stop the children
+                t.cancel()
+            raise
+        for t in pending:
+            t.cancel()  # the worker thread ends on its own; its result is dropped
+        for t in top_tasks:
+            if t.done() and not t.cancelled() and t.exception() is not None:
+                log.debug("enrich skipped for one candidate: %s", str(t.exception())[:100])
+        if pending:
+            # let the cancellations land, but never longer than a second
+            await asyncio.wait(pending, timeout=1.0)
+            log.warning("enrich stage cap: %d of %d candidate(s) not enriched after %.0fs",
+                        len(pending), len(top_tasks), _ENRICH_STAGE_TIMEOUT)
+        enriched[:top_n] = copies
 
     return enriched
 

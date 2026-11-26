@@ -99,6 +99,55 @@ def _descriptor_ref_flag(reference: dict, ref_resolved: dict, queries: list) -> 
             and ref_resolved.get("source") != "lastfm-track-search"))
 
 
+def _source_tokens(source_title: str) -> frozenset:
+    """The distinctive words of the reference's source (film / game / series):
+    lowercase tokens of 4+ letters. Roman numerals and digits are dropped, so
+    «Europa Universalis IV» and «Europa Universalis 4» are one source."""
+    from services.llm_search import _ref_key
+    return frozenset(t for t in _ref_key(source_title or "").split() if len(t) >= 4)
+
+
+def demote_same_source(filtered: list, enriched: list,
+                      reference: dict) -> tuple[list, list]:
+    """Tracks from the reference's OWN source (film / game / series) move to
+    the END of both parallel lists. Returns them unchanged when nothing moves.
+
+    (24.11.2026, the owner's «похожее» loop) «Similar» to a Europa Universalis
+    soundtrack cue kept returning other cues of the same game: the source
+    name went into a discovery query and the ranker rewarded "same game,
+    main theme" with 1.0. The user already listens to that source — similar
+    must mean similar SOUND AND STYLE from elsewhere (the source's own music
+    is the from_source intent). The ranker only sees the top-10 slice, so the
+    tail is out of its sight whenever enough other candidates exist; when
+    nothing else was found, the same-source tracks still deliver.
+
+    No-op without reference.source, when the "source" IS the reference
+    artist (a mislabelled band name must not sink the band's own songs) and
+    when EVERY candidate is from the source."""
+    source_title = (reference.get("source") or "").strip() if isinstance(reference, dict) else ""
+    tokens = _source_tokens(source_title)
+    from services.llm_search import _ref_key
+    if not tokens or not filtered:
+        return filtered, enriched
+    artist = (reference.get("artist") or "").strip()
+    ref_artist_tokens = set(_ref_key(artist).split()) if artist else set()
+    if tokens <= ref_artist_tokens:
+        return filtered, enriched
+
+    same_ids = {c["video_id"] for c in filtered
+                if tokens <= set(_ref_key(c.get("title") or "").split())}
+    if not same_ids or len(same_ids) == len(filtered):
+        return filtered, enriched
+
+    def _partition(seq: list) -> list:
+        return ([c for c in seq if c["video_id"] not in same_ids]
+                + [c for c in seq if c["video_id"] in same_ids])
+
+    _log.info("similar: %d candidate(s) from the reference's own source %r moved to tail",
+              len(same_ids), source_title)
+    return _partition(filtered), _partition(enriched)
+
+
 class SimilarPipeline(SearchPipeline):
     """Stage-2a pipeline for intent="similar": reference resolve + neighbor
     injection over the shared legacy stages."""
@@ -206,6 +255,10 @@ class SimilarPipeline(SearchPipeline):
             raw, ctx.excluded_ids, ctx.excluded_artists,
             metadata_svc=ctx.metadata_svc, on_progress=ctx.on_progress, trace=trace,
             excluded_titles=ctx.excluded_titles)
+        # (24.11.2026) the reference's own source goes to the tail BEFORE the
+        # diversity guard and the rank: the guard reads the top-6 and the
+        # ranker the top-10, both by position (see demote_same_source).
+        filtered, enriched = demote_same_source(filtered, enriched, reference)
         t_filter = time.perf_counter() - t_start
 
         # --- deterministic diversity guard (before ranking; acceptance s3) ---

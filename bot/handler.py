@@ -72,6 +72,36 @@ _SOURCE_ANCHOR: dict[int, tuple[str, float]] = {}  # user_id -> (source, ts)
 _SOURCE_ANCHOR_TTL = 15 * 60  # sec: survives a clarify round-trip, not the evening
 _SOURCE_ANCHOR_MAX_USERS = 64  # cap: past it the oldest entry (by ts) is dropped
 
+# Indicator loops (the "typing" / "uploading" chat action and the status pulse) are
+# cancelled on every exit of _do_search and _send_track that was listed, and on 22.11
+# six _upload_action loops outlived their handler anyway: a raise before the first
+# listed cancel (bio/cover fetch, a store write) leaves the loop sending every 4.5 s
+# until the process dies. Two nets, neither depending on the exit list:
+#   * _tie_to_current_task() cancels the loops the moment the handler task finishes,
+#     however it finished;
+#   * the loops stop on their own after _INDICATOR_MAX_LIFETIME (a handler that is
+#     itself stuck must not keep the chat "typing" for days).
+_INDICATOR_MAX_LIFETIME = 900.0  # sec: a real search or send is over long before
+_INDICATOR_ACTION_INTERVAL = 4.5  # sec: send_chat_action is shown for ~5 s
+_INDICATOR_PULSE_INTERVAL = 2.2  # sec: dots appended to the status while a stage runs
+_indicator_now = time.monotonic  # a module attribute, so tests can move the clock
+
+
+def _tie_to_current_task(*tasks) -> None:
+    """Cancel *tasks* when the task running right now finishes for any reason."""
+    try:
+        parent = asyncio.current_task()
+    except RuntimeError:  # no running loop: nothing to tie to
+        return
+    if parent is None:
+        return
+
+    def _cancel(_finished_task) -> None:
+        for t in tasks:
+            t.cancel()
+
+    parent.add_done_callback(_cancel)
+
 
 def _remember_source_anchor(user_id: int, out) -> None:
     """Anchor bookkeeping of a finished search (called from _finish_search).
@@ -509,15 +539,12 @@ def _looks_like_url(text: str) -> str | None:
 def _url_host_allowed(url: str, allowed_hosts) -> bool:
     """SSRF filter (audit finding). yt-dlp would take any URL from the
     message and go anywhere from the container (tgapi:8081, link-local).
-    Only music platforms are allowed; subdomains pass via an endswith match."""
-    try:
-        from urllib.parse import urlparse
-        host = (urlparse(url).hostname or "").lower()
-    except ValueError:
-        return False
-    if not host:
-        return False
-    return any(host == h or host.endswith("." + h) for h in allowed_hosts)
+    Only music platforms are allowed; subdomains pass via an endswith match.
+    (2026-11-25, backlog 7) the rule itself lives in services/url_policy.py
+    and is the same for the site: http/https only, no userinfo, port 443
+    or none, the host equal to an allowed one or its subdomain."""
+    from services.url_policy import allowed_link_host
+    return allowed_link_host(url, allowed_hosts)
 
 
 def _looks_malformed_url(text: str) -> bool:
@@ -1284,8 +1311,9 @@ async def _do_search(update, context, status, desc, excluded_ids=None,
     # to the last text — a live signal that the bot is working, not stuck.
     async def _pulse():
         dots = 0
-        while prog["alive"]:
-            await asyncio.sleep(2.2)
+        deadline = _indicator_now() + _INDICATOR_MAX_LIFETIME
+        while prog["alive"] and _indicator_now() < deadline:
+            await asyncio.sleep(_INDICATOR_PULSE_INTERVAL)
             if not prog["alive"] or not prog["text"]:
                 continue
             if time.monotonic() - prog["last"] >= 2.0:
@@ -1294,23 +1322,30 @@ async def _do_search(update, context, status, desc, excluded_ids=None,
                     await status.edit_text(prog["text"] + "·" * dots)
                 except Exception:
                     pass
+        prog["alive"] = False  # reached only by the lifetime cap (a cancel raises)
 
     pulse = asyncio.create_task(_pulse())
     # Telegram-side "bot is alive" indicator (typing dots in the chat) while the
     # search runs: send_chat_action lives ~5s — send in a loop every 4.5s.
     async def _action_loop():
+        deadline = _indicator_now() + _INDICATOR_MAX_LIFETIME
         try:
-            while True:
+            while _indicator_now() < deadline:
                 try:
                     await context.bot.send_chat_action(
                         chat_id=update.effective_chat.id, action="typing")
                 except Exception:
                     pass
-                await asyncio.sleep(4.5)
+                await asyncio.sleep(_INDICATOR_ACTION_INTERVAL)
         except asyncio.CancelledError:
             pass
+        else:
+            log.info("search indicator stopped by the %.0fs lifetime cap",
+                     _INDICATOR_MAX_LIFETIME)
 
     actions = asyncio.create_task(_action_loop())
+    # net for the exits that cancel nothing: both loops die with this handler task
+    _tie_to_current_task(pulse, actions)
     # limit gate before any network call
     allowed, reason = await _check_limits(update, context, update.effective_user, "search")
     if not allowed:
@@ -1986,18 +2021,25 @@ async def _send_track(update, context, status, media, query_id, rank, candidates
 
     # Telegram draws an upload indicator while we download/tag/send
     async def _upload_action():
+        deadline = _indicator_now() + _INDICATOR_MAX_LIFETIME
         try:
-            while True:
+            while _indicator_now() < deadline:
                 try:
                     await context.bot.send_chat_action(
                         chat_id=update.effective_chat.id, action="upload_document")
                 except Exception:
                     pass
-                await asyncio.sleep(4.5)
+                await asyncio.sleep(_INDICATOR_ACTION_INTERVAL)
         except asyncio.CancelledError:
             pass
+        else:
+            log.info("upload indicator stopped by the %.0fs lifetime cap",
+                     _INDICATOR_MAX_LIFETIME)
 
     _ua = asyncio.create_task(_upload_action())
+    # net for the exits that cancel nothing (six of these loops outlived their
+    # handlers by 22.11): the loop dies with this handler task, however it ends
+    _tie_to_current_task(_ua)
 
     # tg_file_id cache keyed by video_id. The track was sent before — send by file_id,
     # no repeated download (yt-dlp/ffmpeg) or re-upload. Canonical metadata sits next to the file_id.
@@ -2618,9 +2660,11 @@ async def _bio_l2_put_en(artist: str, bio: str) -> None:
 def _meta_from_cache(c: dict) -> MetaOut:
     """MetaOut from an L2 cached card dict (mc.get_track). Only the fields the
     cache wrote; the local artwork file is resolved lazily via artwork_path."""
+    # the site's shared-cache records carry the title under "track"
+    # (web/pipeline.py); without the fallback the bot reads an empty title
     return MetaOut(
         artist=c.get("artist") or "",
-        track=c.get("title") or "",
+        track=c.get("title") or c.get("track") or "",
         album=c.get("album") or "",
         year=c.get("year") or "",
         genre=c.get("genre") or "",

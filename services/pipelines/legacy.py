@@ -31,6 +31,19 @@ _log = logging.getLogger("bot.llm_search")
 LIVE_RE = re.compile(r"\blive\b|\bвживую\b|\bконцерт", re.I)
 
 
+# Канальная половина live-детектора (инцидент 14.11 14:26: «9,000 Miles» с
+# канала «pendulumlive», title БЕЗ слова live, выиграл выбор — по одному
+# title детектор её не видел). Типовые official-live каналы слитные и
+# кончаются на live (pendulumlive, foofighterslive); каналы-словосочетания
+# («Saturday Night Live», «Live from the...») под правило не попадают:
+# одно слово без пробелов, длиннее 6 символов (голое «live» и короткие
+# обрезки мимо). Расширение того же детектора, не параллельный: demotion
+# ниже ловит title ИЛИ канал.
+def _is_live_channel(channel: str) -> bool:
+    ch = (channel or "").strip().lower()
+    return len(ch) > 6 and ch.endswith("live") and " " not in ch
+
+
 def record_class(title: str) -> str:
     """'lv' when the title marks a live/concert recording, else 'st' (studio).
     Threads into the 💡 fact key: the same song pressed on a live card and a
@@ -307,6 +320,7 @@ async def _rank_and_decide(ctx: PipelineContext, f: _Fields, queries: list,
         _RANK_INPUT_N,
         _SONIC_BOOST,
         _channel_key,
+        _clean_rank_ids,
         _format_for_rank,
         _is_reference_candidate,
         _match_video_id,
@@ -368,6 +382,7 @@ async def _rank_and_decide(ctx: PipelineContext, f: _Fields, queries: list,
                                                    neighbors=rank_neighbors),
                                   max_tokens=1200, trace=trace, gen_name="llm-rank",
                                   model=pipeline_model(rank_int))
+    rank = _clean_rank_ids(rank)
     emit_stage("llm2_rank", time.perf_counter() - _t0)
     t_rank = time.perf_counter() - t_start
     # (2026-11-14, F1 incident B) canonical artists of the enriched top-5
@@ -429,6 +444,15 @@ async def _rank_and_decide(ctx: PipelineContext, f: _Fields, queries: list,
                           0 if ranked else -1)
     else:
         best_index = 0 if ranked else -1
+    # (2026-11-25, backlog 31) THE PICK IS TRACKED BY IDENTITY from here on.
+    # The tail re-sorts the list up to three times (reference ban, live
+    # demotion, sonic boost) and used to re-point best_index BY POSITION
+    # after each sort: whenever a reference or a live video scored above
+    # the LLM's pick, the pick's old index landed on another track (25.11
+    # probes 1 and 3), and with a live video in the pool the banned
+    # reference came back to the head of the list (probe 2). `pick` is the
+    # candidate object; every re-sort re-derives best_index from it.
+    pick = ranked[best_index] if 0 <= best_index < len(ranked) else None
 
     # --- reference key for similar post-filters (ban and sonic together) ---
     # The resolved artist (Last.fm/yt-dlp) is more precise than the raw LLM
@@ -455,51 +479,91 @@ async def _rank_and_decide(ctx: PipelineContext, f: _Fields, queries: list,
             ref_key = _ref_key(ref_resolved.get("artist")
                                or (reference.get("artist") or "").strip())
 
-    # --- hard disqualification of the reference for the similar rank mode ---
-    # LLM#1 (queries) and LLM#2 (rank) break the "the reference itself =
-    # miss" ban, especially for Russian-language artists (the model fails to
-    # recognize Russian artist names as the reference). Guaranteed by a
-    # post-filter: a candidate matching the reference (assoc[0].artist) in
-    # channel/title goes to the tail (sort by (is_ref, -score)), best shifts
-    # to the first non-reference. A violated prompt instruction never
-    # reaches the user.
-    if rank_int == "similar" and ranked and ref_key:
-        banned = sum(1 for c in ranked if _is_reference_candidate(c, ref_key))
-        ranked.sort(key=lambda c: (1 if _is_reference_candidate(c, ref_key) else 0, -c.score, c.video_id))
-        if 0 <= best_index < len(ranked) and _is_reference_candidate(ranked[best_index], ref_key):
-            best_index = next(
-                (i for i, c in enumerate(ranked) if not _is_reference_candidate(c, ref_key)),
-                best_index)
-        if banned:
-            _log.info("reference ban: %d candidate(s) matched reference '%s', moved to tail",
-                      banned, (reference.get("artist") or "").strip())
-
-    # --- live demotion (audit 11.11, owner rule: "live never tops the
-    # list, only when no studio recording exists"). The final order used to
-    # be (is_ref, -llm_score): an official live video with gigaviews could
-    # win the LLM's 1.0 and top the studio cut. Now LIVE-titled candidates
+    # --- live detector (audit 11.11, owner rule: "live never tops the list,
+    # only when no studio recording exists"). Defined above the reference
+    # ban: every tail sort shares one key with it. LIVE-titled candidates
     # sink below every non-live candidate; when the pool has no non-live
     # candidate the live one still delivers — the owner's exact escape
     # clause. Scoped to live ONLY (the broader is_noise family — covers,
     # karaoke — keeps today's behavior, the this_track scene-title test
     # pins it). An explicitly REQUESTED version carries is_noise=False and
     # is untouched.
-    _live_re = LIVE_RE
-    live_n = sum(1 for c in ranked
-                 if getattr(c, "is_noise", False) and _live_re.search(c.title or ""))
+    # (инцидент 14.11, «9,000 Miles» с pendulumlive) Детектор расширен
+    # каналом: слитный official-live канал (pendulumlive, foofighterslive)
+    # маркирует live-версию и без слова live в title; is_noise-гейт прежний
+    # — явно запрошенная live-версия (is_noise=False) не топится.
+    def _live(c) -> bool:
+        return bool(getattr(c, "is_noise", False)) and bool(
+            LIVE_RE.search(c.title or "") or _is_live_channel(c.channel or ""))
+
+    # (2026-11-25, backlog 31) ONE key for every tail sort — the reference
+    # ban, the live demotion and the sonic re-sort — so each sort preserves
+    # what the ones before it ordered: studio non-references, then live
+    # recordings, then the banned reference, each block by score. (Before,
+    # the live demotion sorted by (is_live, -score) alone and a non-live
+    # reference returned to the head of the list.) is_reference counts
+    # only while the ban applies.
+    ban_applies = bool(rank_int == "similar" and ranked and ref_key)
+
+    def _is_ref(c) -> bool:
+        return ban_applies and bool(_is_reference_candidate(c, ref_key))
+
+    def _tail_key(c):
+        return (1 if _is_ref(c) else 0, 1 if _live(c) else 0, -c.score, c.video_id)
+
+    def _settle_pick() -> None:
+        """After a tail sort, in order: a pick that is a reference steps
+        down to the first non-reference; else a pick that is live steps down
+        to the first candidate that is neither a reference nor live; else it
+        keeps its own slot. A step with no target is not taken — the escape
+        clause: a pool of nothing but live recordings (and the reference)
+        still delivers the live one, never the reference. best_index then
+        follows the pick by identity."""
+        nonlocal best_index, pick
+        if pick is None:
+            return
+        if _is_ref(pick):
+            pick = next((c for c in ranked if not _is_ref(c)), pick)
+        if _live(pick):
+            pick = next((c for c in ranked
+                         if not _is_ref(c) and not _live(c)), pick)
+        best_index = next((i for i, c in enumerate(ranked) if c is pick), best_index)
+
+    # --- hard disqualification of the reference for the similar rank mode ---
+    # LLM#1 (queries) and LLM#2 (rank) break the "the reference itself =
+    # miss" ban, especially for Russian-language artists (the model fails to
+    # recognize Russian artist names as the reference). Guaranteed by a
+    # post-filter: a candidate matching the reference (assoc[0].artist) in
+    # channel/title goes to the tail (the tail key), best shifts to the
+    # first non-reference. A violated prompt instruction never reaches the
+    # user.
+    if ban_applies:
+        banned = sum(1 for c in ranked if _is_ref(c))
+        ranked.sort(key=_tail_key)
+        # (2026-11-24, backlog 31 review) the ban works by LIST POSITION and
+        # leaves the score untouched: tag what it demoted, so the choke-point
+        # re-sorts and the no-repeat shift keep these candidates last instead
+        # of pulling them back by score.
+        for c in ranked:
+            c.ref_banned = _is_ref(c)
+        _settle_pick()
+        if banned:
+            _log.info("reference ban: %d candidate(s) matched reference '%s', moved to tail",
+                      banned, (reference.get("artist") or "").strip())
+
+    # --- live demotion ---
+    # The final order used to be (is_ref, -llm_score): an official live video
+    # with gigaviews could win the LLM's 1.0 and top the studio cut.
+    live_n = sum(1 for c in ranked if _live(c))
     if live_n and ranked:
-        clean = [c for c in ranked
-                 if not (getattr(c, "is_noise", False) and _live_re.search(c.title or ""))]
+        clean = [c for c in ranked if not _live(c)]
         if clean:
-            ranked.sort(key=lambda c: (
-                1 if (getattr(c, "is_noise", False) and _live_re.search(c.title or "")) else 0,
-                -c.score, c.video_id))
-            if (0 <= best_index < len(ranked) and getattr(ranked[best_index], "is_noise", False)
-                    and _live_re.search(ranked[best_index].title or "")):
-                best_index = next(
-                    (i for i, c in enumerate(ranked)
-                     if not (getattr(c, "is_noise", False)
-                             and _live_re.search(c.title or ""))), best_index)
+            ranked.sort(key=_tail_key)
+            # (2026-11-24, backlog 31 review) same tagging as the reference
+            # ban: the demotion is positional, the score stays.
+            for c in ranked:
+                c.live_demoted = _live(c)
+            _settle_pick()
             _log.info("live demotion: %d live candidate(s) moved below "
                       "%d studio record(s)", live_n, len(clean))
     # --- sonic adjustment: Last.fm getSimilar ---
@@ -509,11 +573,12 @@ async def _rank_and_decide(ctx: PipelineContext, f: _Fields, queries: list,
     # scores and the genre answer kept winning). The LLM ranks by genre
     # label while getSimilar gives an actual similarity signal. The
     # reference is already in the tail (block above) — the re-sort after
-    # the boost respects the ban: (is_ref, -score), best = first non-ref
-    # (review 2026-09-03: a plain score sort returned the banned reference
-    # to #1). Artist and neighbors come from _resolve_reference (canonical
-    # artist instead of the raw LLM field; no second getSimilar — neighbors
-    # are already fetched during resolve).
+    # the boost keeps it there (review 2026-09-03: a plain score sort
+    # returned the banned reference to #1), and since 25.11 the live
+    # recordings too: it is the same tail key. Artist and neighbors come
+    # from _resolve_reference (canonical artist instead of the raw LLM
+    # field; no second getSimilar — neighbors are already fetched during
+    # resolve).
     sim_artist = ref_resolved.get("artist") or ""
     sim_artists = ref_resolved.get("neighbors") or []
     if rank_int == "similar" and ranked and sim_artist and not sim_artists and metadata_svc:
@@ -526,15 +591,20 @@ async def _rank_and_decide(ctx: PipelineContext, f: _Fields, queries: list,
                 c.score += _SONIC_BOOST
                 boosted += 1
         if boosted:
-            if ref_key:
-                ranked.sort(key=lambda c: (1 if _is_reference_candidate(c, ref_key) else 0, -c.score, c.video_id))
-                best_index = next(
-                    (i for i, c in enumerate(ranked) if not _is_reference_candidate(c, ref_key)),
-                    best_index)
-            else:
-                # (2026-11-18) deterministic tie-break: equal scores order by video_id
-                ranked.sort(key=lambda c: (-c.score, c.video_id))
-                best_index = 0
+            # (2026-11-25, backlog 31) the tail key of the ban and the live
+            # demotion: the boost may reorder the studio block (the boosted
+            # neighbour takes the lead) but never lifts a live recording or
+            # the reference back up. The pick is the first candidate that
+            # is neither a reference nor live — the lead — falling back to
+            # the first non-reference; with neither (live recordings only,
+            # or the reference only) the pick keeps its own slot.
+            ranked.sort(key=_tail_key)
+            lead = (next((c for c in ranked if not _is_ref(c) and not _live(c)), None)
+                    or next((c for c in ranked if not _is_ref(c)), None))
+            if lead is not None:
+                pick = lead
+            best_index = next((i for i, c in enumerate(ranked) if c is pick),
+                              best_index)
             _log.info("sonic boost: +%.2f to %d candidate(s) near '%s' via getSimilar",
                       _SONIC_BOOST, boosted, sim_artist)
 
