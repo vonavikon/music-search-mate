@@ -13,8 +13,9 @@ channel is no official evidence on the shortcut path) and handed the pick
 to it.
 
 Conventions as in tests/test_music_quality_guards.py: chat_json mocked with
-side_effect, search_metadata patched, the conftest autouse fixtures keep the
-network offline.
+side_effect, search_metadata patched; the enrich step goes through the real
+code up to the yt-dlp entry point, replaced by the shared conftest fixture
+no_ytdlp_network (this module's pytestmark).
 """
 import pytest
 from unittest.mock import patch
@@ -26,6 +27,8 @@ from services.llm_search import (
     _wanted_performer,
     search_candidates,
 )
+
+pytestmark = pytest.mark.usefixtures("no_ytdlp_network")
 
 
 def _c(vid, title, channel, duration=240, views=100000):

@@ -270,7 +270,9 @@ def main():
     log.info("starting music-search-bot (model=%s)", cfg.llm_model)
     # bootstrap_retries=-1 is deliberate: on a compose rebuild tgapi comes up
     # slower than the bot, and an infinite startup retry is better than an
-    # instant crash (the 20.7 default is already -1; from 21.11 it changes to 0).
+    # instant crash (the library default is 0 since 21.11; requirements.txt
+    # pins python-telegram-bot 22.8, so without this argument the bot would
+    # crash at startup).
     app.run_polling(bootstrap_retries=-1,
                     allowed_updates=["message", "callback_query", "pre_checkout_query"])
 

@@ -97,7 +97,16 @@ async def test_insert_feedback(store_db):
         title="Title 1",
         feedback="hit",
         shown_rank=1,
-    )  # not raising means the test passed
+    )
+    # строка читается обратно: до 27.11 тестом была лишь отсутствие ошибки
+    async with aiosqlite.connect(str(store_db)) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute(
+                "SELECT query_id, user_id, video_id, title, feedback, shown_rank "
+                "FROM feedback") as cur:
+            rows = [dict(r) for r in await cur.fetchall()]
+    assert rows == [{"query_id": qid, "user_id": 42, "video_id": "vid1",
+                     "title": "Title 1", "feedback": "hit", "shown_rank": 1}]
 
 
 async def test_count_recent(store_db):

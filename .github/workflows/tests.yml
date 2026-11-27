@@ -26,7 +26,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt -r requirements-dev.txt
       - name: Tests
-        run: python -m pytest tests/ --tb=short --ignore=tests/smoke_runner.py -q
+        run: python -m pytest tests/ --tb=short -q
 
       # Why nobody reacted to red CI (audit 2026-11-12): no notification on
       # failure, and deploys never looked at the tests result. This step closes

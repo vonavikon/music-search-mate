@@ -328,6 +328,10 @@ class SearchOut:
     # track): the canonical artist name as the LLM returned it (.strip()).
     # The handler keys on it (auto-download off for a "give me songs by X"
     # browse); the pool guarantee runs inside search_candidates.
+    # (2026-11-27, «valentino») В неоднозначном режиме (одно слово это и
+    # исполнитель, и название чужой песни, signals["ambiguous_word"]) поле
+    # заполняется как раньше, но гарантия пула в search_candidates в этом
+    # режиме пропускается: выбор модели окончательный.
     scope_artist: str = ""
     block: str = ""  # destructive-query category from LLM#1 ('' = clean)
     degraded: bool = False  # LLM-less fallback: raw YouTube order, no extract/rank
@@ -1091,6 +1095,42 @@ _SCOPE_MATCH_DROP = 5
 _SCOPE_DEMOTE_GAP = 0.05
 
 
+def _credit_key(title: str) -> str:
+    """(2026-11-27, O1) The key of the «Artist - Track» credit: _ref_key of
+    the part before the first dash separator, when that part names a
+    performer. Empty when there is no credit (a bare title) or an upload
+    label stands on the left («OST», «Live», «01»). The key is built with
+    the same _ref_key as the scope key, so «Simon & Garfunkel» reads
+    «simon and garfunkel» on both sides."""
+    m = _PERFORMER_SPLIT_RE.search(title or "")
+    if not m or not _names_performer(_ref_key(m.group(1))):
+        return ""
+    return _ref_key(m.group(1))
+
+
+# (27.11.2026, живой замер «valentino») Разделители совместной работы в
+# кредите заголовка: «Valentino X Nicky Jam», «A feat. B», «A, B», «A and B».
+_COLLAB_SPLIT_RE = re.compile(
+    r"[,;]|\s+(?:x|vs\.?|feat\.?|ft\.?|featuring|\+)\s+|\s+and\s+", re.I)
+# Канал платформы: авторский канал YouTube Music («... - Topic») или VEVO.
+_PLATFORM_CHANNEL_RE = re.compile(r"(?:\s+[-–—]\s+topic|vevo)\s*$", re.I)
+
+
+def _credit_performer_keys(title: str) -> set:
+    """(27.11.2026, живой замер «valentino») The keys of every performer a
+    title credit names: the credit before the first dash, split on the
+    collaboration separators. «Valentino Khan» is one other name (its only
+    key is «valentino khan»): the scope «Valentino» is not among the keys,
+    while «Valentino X Nicky Jam» does name Valentino. Empty without a
+    credit. Two of eight live runs of «valentino» answered «Valentino Khan -
+    Deep Down Low» while the inclusion rule held: the scope tokens were a
+    subset of the credit tokens."""
+    if not _credit_key(title):
+        return set()
+    m = _PERFORMER_SPLIT_RE.search(title or "")
+    return {k for k in (_ref_key(p) for p in _COLLAB_SPLIT_RE.split(m.group(1))) if k}
+
+
 def _scope_match(cand, scope_artist: str) -> bool:
     """(2026-11-14, artist-only scenario) True when the candidate is a song
     of the scope artist. Three evidences, any one suffices:
@@ -1102,6 +1142,17 @@ def _scope_match(cand, scope_artist: str) -> bool:
          boundary, case-insensitive (the _is_reference_candidate title
          comparator: "depeche mode" matches "Depeche Mode - Enjoy the
          Silence", never a glued substring).
+    (2026-11-27, O1) Evidence 3 has a gate now. A title that carries an
+    «Artist - Track» credit names its performer: when the scope key is not
+    among the credit tokens, the upload is SOMEBODY ELSE'S song that merely
+    carries the scope artist's name in its own title («Ayra Starr - Rush»
+    under the scope «Rush») and the answer is False. A reversed fan upload
+    of the artist's own song on a foreign channel («Tom Sawyer - Rush») has
+    the same shape and is False too; on the artist's own channel evidence 1
+    still answers True. (27.11.2026, third review round) A BARE title on a
+    platform channel («Rush» on «Ayra Starr - Topic») is decided by the
+    channel alone: the word in such a title is the name of the channel
+    owner's song, not a label of the scope artist.
     Accepts a Candidate (attributes) or a raw/enriched dict (.get): the
     choke-point guarantee sees Candidates, the rank format sees dicts."""
     key = _ref_key(scope_artist or "")
@@ -1118,11 +1169,155 @@ def _scope_match(cand, scope_artist: str) -> bool:
     canon = _f("canonical_artist")
     if canon and _ref_key(canon) == key:
         return True
-    title_key = _ref_key(_f("title"))
+    # (2026-11-27, О1) Перед правилом слова в заголовке: кредит называет
+    # другого исполнителя, значит слово в названии это имя чужой песни, а не
+    # метка исполнителя («Ayra Starr - Rush» для области Rush). Такой
+    # кандидат получает [чужой?] и защита области его топит. Кредит должен
+    # назвать область ЦЕЛИКОМ (своим ключом или ключом одного из участников
+    # совместной работы: «Valentino X Nicky Jam», «Valentino feat. Gliga»):
+    # «Valentino Khan» содержит слово, но называет другого исполнителя.
+    title = _f("title")
+    credit_key = _credit_key(title)
+    if credit_key and credit_key != key and key not in _credit_performer_keys(title):
+        return False
+    if not credit_key:
+        # (27.11.2026, третий круг ревью) Голый заголовок на канале платформы
+        # («Rush» на «Ayra Starr - Topic»): кредита в названии нет, и слово из
+        # названия правило ниже считало бы меткой самого исполнителя. Здесь
+        # исполнителя называет только канал, и совпадение лишь с ним.
+        channel = _f("channel")
+        performer = (_channel_performer(channel)
+                     if _PLATFORM_CHANNEL_RE.search(channel or "") else "")
+        if performer:
+            return performer == key.replace(" ", "")
+    title_key = _ref_key(title)
     if not title_key:
         return False
     pat = r"\b" + re.escape(key).replace(r"\ ", r"\s+") + r"\b"
     return bool(re.search(pat, title_key))
+
+
+# (2026-11-27, «valentino») Одно слово в запросе бывает и именем исполнителя,
+# и названием чужой песни. Прод 26.11: запрос «valentino», LLM#1 вернула
+# target {artist: Valentino, track: null}, то есть режим «только песни
+# исполнителя», и модель ранжирования обнулила «24kGoldn - Valentino»
+# (53 млн просмотров, первый кандидат) с пояснением «другой исполнитель».
+# Человек потом дописал «valentino rap song», то есть хотел песню. Проверка
+# детерминированная и узкая, по первым _RANK_INPUT_N отфильтрованным
+# кандидатам (живая диагностика 27.11: YouTube вернул на голое слово
+# латинский пул, и песня 24kGoldn стояла девятой, вне прежних трёх):
+#   - заголовок «Artist - Track», у которого название без кредита
+#     исполнителя состоит ровно из одного слова запроса, а кредит называет
+#     другого исполнителя;
+#   - голый заголовок без тире, который после очистки состоит ровно из
+#     этого слова, на канале другого исполнителя (находка Н3 ревью).
+# Канал-полка и лейбл чужим исполнителем не считаются (О3): агрегатор по
+# маркерам _is_aggregator_channel, лейбл по слову лейбла в имени канала.
+# Список слов сознательно широкий: канал «X Official» может быть и каналом
+# артиста, но для голого заголовка ошибка в обе стороны безопасна, без
+# доказательства остаётся прежний режим области.
+_LABEL_CHANNEL_WORDS = frozenset({
+    "official", "records", "recordings", "label", "music", "entertainment",
+    "production", "productions", "studio", "studios",
+})
+
+
+def _same_named_song(description: str, scope_artist: str, filtered) -> dict | None:
+    """(2026-11-27, «valentino») The song ANOTHER artist named with the scope
+    artist's own name, or None. Fires only for a one-word query that is
+    exactly the scope artist («valentino» for «Valentino»), and only when one
+    of the first _RANK_INPUT_N filtered candidates is either an «Artist -
+    Track» title whose tokens minus the artist credit are exactly that word
+    and whose credit names another performer («24kGoldn - Valentino
+    (Official Music Video)»), or a bare title that cleans to exactly that
+    word uploaded by another performer («Valentino» on «24kGoldn - Topic»).
+    The credit or the channel decides who is «another»: for a bare title
+    _scope_match is still True (the word is in the title and there is no
+    credit to contradict it), so the channel is read here. Returns
+    {"word", "artist", "song", "video_id"}; the song is «24kGoldn -
+    Valentino» in both cases."""
+    words = fuzzy.normalize(description or "").split()
+    if len(words) != 1:
+        return None
+    # модель назвала именно это слово, а не развёрнутое «Valentino Bosna i
+    # Hercegovina». Нормировки разные: normalize переводит только в нижний
+    # регистр, _ref_key ещё сворачивает регистр (casefold) и «ё» в «е»; на
+    # таких именах они расходятся, и проверка просто не срабатывает
+    scope_key = _ref_key(scope_artist or "")
+    if scope_key.split() != words:
+        return None
+    scope_tokens = set(scope_key.split())
+    pool = list(filtered or [])
+    window = pool[:_RANK_INPUT_N]
+    for c in window:
+        if c.get("is_noise"):
+            continue
+        title = c.get("title") or ""
+        toks = frozenset(fuzzy.clean_title(title).split())
+        credit = _artist_credit(title)
+        if not credit:
+            # (2026-11-27, находка Н3) Голый заголовок без тире: у загрузок
+            # YouTube Music («24kGoldn - Topic») название часто ровно
+            # «Valentino». После очистки заголовок состоит из одного слова
+            # запроса, а канал без « - Topic» и VEVO называет другого
+            # исполнителя: это чужая песня. Канал самого исполнителя
+            # («Valentino» на «Valentino - Topic») его собственная загрузка,
+            # канал, который никого не называет («Various Artists»), не
+            # доказательство. Исполнитель здесь одно слово, поэтому свёрнутый
+            # ключ канала сравнивается с его ключом напрямую.
+            if toks != {words[0]}:
+                continue
+            channel = (c.get("channel") or "").strip()
+            performer = _channel_performer(channel)
+            if not performer or performer == scope_key:
+                continue
+            uploader = re.sub(r"\s*[-–—]\s*topic\s*$", "", channel, flags=re.I)
+            uploader = re.sub(r"\s*vevo$", "", uploader, flags=re.I).strip()
+            # (2026-11-27, О3) Канал-полка и лейбл не чужой исполнитель.
+            # Агрегатор узнаётся по маркерам _is_aggregator_channel (суффикс
+            # Topic уже снят: с ним маркер «topic» срабатывал бы на любом
+            # канале YouTube Music), лейбл по слову лейбла в имени канала.
+            # Оба правила перестраховочные: без доказательства остаётся
+            # прежний режим области.
+            uploader_tokens = set(_ref_key(uploader).split())
+            if _is_aggregator_channel(uploader) or uploader_tokens & _LABEL_CHANNEL_WORDS:
+                continue
+            # Лейбл без характерного слова в имени («HI FI Centar») узнаётся
+            # по пулу: если тот же канал выкладывает песни самого
+            # исполнителя (кредит в заголовке называет область), это его
+            # лейбл, а не чужой артист.
+            if any(_channel_performer(o.get("channel") or "") == performer
+                   and scope_tokens <= set(_credit_key(o.get("title") or "").split())
+                   for o in pool if o is not c):
+                continue
+            return {"word": words[0], "artist": scope_artist,
+                    "song": f"{uploader} - {scope_artist}",
+                    "video_id": c.get("video_id")}
+        if toks - credit != {words[0]}:
+            continue
+        # кредит называет самого исполнителя: это его собственная песня, а
+        # не чужая. Для «Valentino - Valentino» проверка не нужна, такого
+        # кандидата уже отбросило условие выше (название без кредита пусто).
+        # До сюда доходят только имена, которые normalize и _ref_key пишут
+        # по-разному: «Ёлка - Елка» при исполнителе «Ёлка», «Straße - Strasse»
+        # при исполнителе «Straße».
+        if _ref_key(" ".join(sorted(credit))) == scope_key:
+            continue
+        # строка песни из сырого названия: часть до разделителя и часть
+        # после него до первой скобки; «24kGoldn - Valentino (Official
+        # Music Video)» даёт «24kGoldn - Valentino». Разделитель берём из
+        # того же выражения, что дало кредит (_PERFORMER_SPLIT_RE): кроме
+        # дефиса с пробелами это длинное и среднее тире
+        m = _PERFORMER_SPLIT_RE.search(title)
+        rest = m.group(2)
+        cut = re.search(r"[\(\[]", rest)
+        track_part = (rest[:cut.start()] if cut else rest).strip()
+        if not track_part:
+            continue
+        return {"word": words[0], "artist": scope_artist,
+                "song": f"{m.group(1).strip()} - {track_part}",
+                "video_id": c.get("video_id")}
+    return None
 
 
 # ---------- title-level rejection (live-test F2, 2026-11-05) ----------
@@ -1346,6 +1541,18 @@ def _filter_candidates(raw: list, target_n: int = 20, wanted: set[str] | None = 
     return deduped[:target_n]
 
 
+# (2026-11-27, «valentino») Строка для модели ранжирования вместо приказа
+# «только его песни», когда одно слово это и исполнитель, и название чужой
+# песни (signals["ambiguous_word"], смотри _same_named_song). Первая
+# редация была проверена на настоящей модели (песня 24kGoldn 1.0,
+# «Valentino» Olly Alexander 0.9, песни исполнителя 0.8, 0.7, 0.6). Живая
+# приёмка 27.11 добавила случай: модель выбрала «Valentino Khan - Deep Down
+# Low», у которого слово лишь часть имени. Поэтому в строке прямо сказано,
+# что такие кандидаты и всё прочее не подходят. Текст менять нельзя, тире
+# внутри оставлено как есть.
+_AMBIGUOUS_NOTE = "Одно слово в запросе — и имя исполнителя {artist}, и название песни другого исполнителя ({song}). Человек набрал только это слово. Реально два прочтения: песня с таким названием и песни исполнителя, которого зовут именно {artist}. Кандидаты, у которых это слово лишь часть имени исполнителя, и всё прочее не подходят: ставь им 0. Между двумя прочтениями выбирай по известности и просмотрам, не обнуляй песню только за другого исполнителя."
+
+
 def _format_for_rank(description: str, signals: dict, candidates: list,
                      sonic: dict | None = None, neighbors: list[str] | None = None,
                      reference: dict | None = None) -> str:
@@ -1379,24 +1586,40 @@ def _format_for_rank(description: str, signals: dict, candidates: list,
     whose title matches a confirmed key with a trailing [подтверждён] —
     deterministic data, like [neighbor?]/[чужой?]. The ranker zeroed
     exactly these candidates in the incidents; the line teaches it not to.
-    The dict itself stays out of the generic Сигналы join."""
+    The dict itself stays out of the generic Сигналы join.
+    (2026-11-27, «valentino») signals["ambiguous_word"] (the dict from
+    _same_named_song: one word is both the scope artist and another
+    artist's song title) REPLACES the «Исполнитель-запрос:» line with
+    _AMBIGUOUS_NOTE, and no candidate is flagged [чужой?]: the ranker
+    chooses between that song and the artist's own songs. The key stays
+    out of the generic Сигналы join."""
     src = ((reference or {}).get("source") or "").strip() \
         or (signals.get("source") or "").strip()
     # (2026-11-14, artist-only) same transport as "source": mirrored into
     # signals by search_candidates, rendered as its own line, kept out of
     # the generic Сигналы join.
     scope = (signals.get("scope_artist") or "").strip()
+    # (2026-11-27, «valentino») одно слово это и исполнитель, и чужая песня:
+    # вместо приказа «только его песни» модель выбирает из тех и других.
+    # Словарь пишет ThisTrackPipeline (signals уже без scope_artist)
+    ambiguous = signals.get("ambiguous_word")
+    if not isinstance(ambiguous, dict):
+        ambiguous = None
     # (2026-11-16, variants) same transport again.
     variant = (signals.get("variant") or "").strip()
     # (2026-11-17) confirmed keys: the [подтверждён] marker + rule line.
     conf_keys = _confirmed_keys(signals)
     sig = ", ".join(f"{k}={v}" for k, v in signals.items()
                     if v and k not in ("source", "scope_artist", "variant",
-                                       "confirmed")) or "—"
+                                       "confirmed", "ambiguous_word")) or "—"
     lines = [f"Описание: {description}"]
     if src:
         lines.append(f"Источник: {src} (искомый трек должен быть из него)")
-    if scope:
+    if ambiguous:
+        lines.append(_AMBIGUOUS_NOTE.format(
+            artist=str(ambiguous.get("artist") or ""),
+            song=str(ambiguous.get("song") or "")))
+    elif scope:
         lines.append(f"Исполнитель-запрос: {scope} "
                      f"(все кандидаты должны быть его песнями, РАЗНЫЕ песни; "
                      f"метка [чужой?] = не этот исполнитель)")
@@ -1423,7 +1646,10 @@ def _format_for_rank(description: str, signals: dict, candidates: list,
         nb = "[neighbor?] " if _channel_key(c.get("channel") or "") in nb_keys else ""
         # (2026-11-14, artist-only) scope non-match flag: cover/reaction
         # uploads of OTHER artists that the discovery pulled in.
-        alien = " [чужой?]" if scope and not _scope_match(c, scope) else ""
+        # (2026-11-27, «valentino») при неоднозначном слове метки нет никому:
+        # чужих здесь нет, песня другого исполнителя равноправна
+        alien = (" [чужой?]" if scope and not ambiguous
+                 and not _scope_match(c, scope) else "")
         # (2026-11-17, incidents 17.11 А/Б) confirmed-provenance flag: the
         # title matches a fact-search-confirmed key (deterministic
         # _matches_confirmed data, explained by the rule line above).
@@ -1729,10 +1955,13 @@ WTP_PRICES = [1, 2, 3, 5]  # Stars per download     # how many candidates LLM#2 
 # upload shelf rather than one performer. Matched case-insensitively as a
 # SUBSTRING of the normalized (fuzzy.normalize) channel-minus-"- Topic" name;
 # the markers themselves are normalized the same way here ("- topic" -> "topic").
+# (2026-11-27, О3) «7clouds» добавлен как имя: известная полка, ни один
+# исполнитель так не называется.
 _AGGREGATOR_CHANNEL_MARKERS = tuple(sorted(
     {fuzzy.normalize(m) for m in (
         "channel", "collection", "records", "- topic", "playlist", "mix",
         "compilation", "best of", "greatest hits", "covers", "tv",
+        "7clouds",
     )} - {""}))
 
 
@@ -2089,10 +2318,18 @@ async def rerank_pool(description: str, bothub: BothubClient, pool: list,
 
     A constraining refinement ("heavier", "no vocals") is almost always about
     the same candidates: run only LLM#2 over the combined description. If the
-    post-exclude pool is under three or rank didn't answer -> None, and the
-    caller falls back to a full search (degradation semantics as everywhere
-    in the resolve: worst case = previous behavior). The reference ban works
-    from the original search's raw reference field."""
+    post-exclude pool is under three, rank didn't answer, or the rank scored
+    the whole top near zero -> None, and the caller falls back to a full
+    search (degradation semantics as everywhere in the resolve: worst case =
+    previous behavior). The reference ban works from the original search's
+    raw reference field.
+
+    (2026-11-27, backlog 43) The near-zero check is _near_zero_scores, the
+    threshold of the fresh-search gate (best under 0.25 AND the next three
+    under 0.05), unconditional here: it does not depend on the intent or on
+    a non-empty verdict, as the gate of search_candidates does. A refinement
+    the ranker could not place anywhere has nothing usable whatever the
+    intent."""
     intent = intent or "similar"
     cands = [c for c in pool if getattr(c, "video_id", None)
              and c.video_id not in (excluded_ids or set())]
@@ -2126,6 +2363,19 @@ async def rerank_pool(description: str, bothub: BothubClient, pool: list,
     # (2026-11-18) deterministic tie-break: equal scores order by video_id,
     # the pick no longer depends on YouTube's result order
     ranked.sort(key=lambda c: (-c.score, c.video_id))
+    # (2026-11-27, backlog 43) The same near-zero gate as the fresh search
+    # (the choke point of search_candidates). A refinement whose whole top
+    # the ranker scored near zero has nothing usable, and the tie-break
+    # above then picks by video_id: prod 25.11, the repeat of «Emotional
+    # Oranges - West Coast Love» got ten scores of 0.0 and the virtual-show
+    # recording won on its leading dash. None = the caller's full search
+    # (both the web refine seam and the bot's _handle_refine degrade so).
+    if _near_zero_scores(ranked):
+        _log.info("rerank pool: nothing usable (best=%.2f, next %s) -> full search",
+                  ranked[0].score, [round(c.score, 2) for c in ranked[1:4]])
+        if trace is not None:
+            trace.tag(["rerank-gate"])
+        return None
 
     ref_key = ""
     if isinstance(reference, dict):
@@ -2787,7 +3037,7 @@ async def search_candidates(
     «КОНТЕКСТ ИСТОЧНИКА» block and, deterministically, the extract's empty
     reference source (from_source / this_track) — see the inheritance block
     below. None (default) reproduces the previous behavior byte-for-byte;
-    the handler wiring is another fix's file.
+    the handlers pass it (bot/handler.py, source_anchor=_anchor_for(...)).
     metadata_svc powers the second metadata pass over the top-5 candidates:
     yt-dlp extract_info + Last.fm; None (or no key) → extract_info only.
     on_progress(stage, text) is an async callback for streaming status.
@@ -2907,6 +3157,15 @@ async def search_candidates(
 
     intent = extract.get("intent")
     signals = extract.get("signals") or {}
+    # (2026-11-27, находка Н6) Модель иногда кладёт в signals не словарь
+    # (список, строку). Дальше signals читают как словарь и голова, и
+    # пайплайн (_fields_from_extract берёт их из того же extract), поэтому
+    # мусор заменяется пустым словарём сразу и записывается обратно в extract.
+    if not isinstance(signals, dict):
+        _log.info("extract: signals is %s, not a dict -> an empty dict is used",
+                  type(signals).__name__)
+        signals = {}
+        extract["signals"] = signals
     assoc = extract.get("association_candidates") or []
     reference = extract.get("reference") or {}
     target = extract.get("target") or {}
@@ -3076,9 +3335,10 @@ async def search_candidates(
     # Stage 0 of the pipeline refactor: the post-extract body (reference
     # resolve, sonar ground, query expansion, YouTube search, filter,
     # enrich, LLM#2 rank, reference ban, sonic boost, scoring, SearchOut
-    # assembly) moved verbatim to services/pipelines/legacy.py. Every intent
-    # routes to LegacyPipeline for now; later stages add per-intent
-    # pipelines. Zero behavior change.
+    # assembly) moved verbatim to services/pipelines/legacy.py in Stage 0;
+    # since then each canonical intent has its own pipeline (route() in
+    # services/pipelines/__init__.py), and the choke point below still sees
+    # every result.
     ctx = PipelineContext(
         description=description,
         context=context,
@@ -3102,6 +3362,26 @@ async def search_candidates(
     # score > 0, no record appearing 3+ times).
     out = await route(intent).run(ctx)
     if out is not None:
+        # (2026-11-27, находка Н6) Пайплайн может вернуть в signals не
+        # словарь. Защиты ниже читают out.signals как словарь, поэтому вместо
+        # мусора дальше идёт пустой словарь; строка журнала остаётся для
+        # разбора.
+        if not isinstance(out.signals, dict):
+            _log.info("pipeline returned %s in signals, not a dict -> an empty "
+                      "dict is used", type(out.signals).__name__)
+            out.signals = {}
+        # (2026-11-27, прод 25.11: «Musical otange west coast love») Пайплайн
+        # может перевести поиск в другой сценарий: спасение при опечатке
+        # (services/pipelines/_typo_rescue.py) отвечает точным треком с
+        # intent this_track. Защиты ниже судят пул по тому сценарию, в
+        # котором найдены кандидаты, а не по первоначальному «similar»:
+        # иначе копии песни схлопывались по правилу «похожего», а
+        # официальность шла по чужим правилам.
+        if (out.intent and out.intent != intent
+                and isinstance((out.signals or {}).get("typo_rescue"), dict)):
+            _log.info("pipeline re-routed the search: %s -> %s (typo rescue)",
+                      intent, out.intent)
+            intent = out.intent
         norm_intent = _normalize_intent(intent)
         # (2026-11-14, artist-only scenario) report the scope to the handler
         # whatever the guards below do to the pool.
@@ -3238,7 +3518,16 @@ async def search_candidates(
         # best_index follows its video_id through the reorder; when the
         # LLM's best was itself a non-match (dropped or demoted), the slot
         # moves to the top match.
-        if scope_artist and out.candidates:
+        # (2026-11-27, «valentino») Исключение из всех трёх правил: в
+        # неоднозначном режиме (одно слово это и исполнитель, и название
+        # чужой песни, signals["ambiguous_word"] от пайплайна) гарантия пула
+        # пропускается целиком. Такая песня равноправна с песнями самого
+        # исполнителя, выбор модели окончательный: защита иначе могла бы
+        # утопить чужого кандидата, которого выбрала модель, или отдать его
+        # слот первой песне исполнителя. SearchOut.scope_artist при этом
+        # заполняется как раньше.
+        _sc_ambiguous = isinstance((out.signals or {}).get("ambiguous_word"), dict)
+        if scope_artist and out.candidates and not _sc_ambiguous:
             _sc_match_ids = {c.video_id for c in out.candidates
                              if _scope_match(c, scope_artist)}
             _log.info("artist scope: %d/%d candidates match %r",
@@ -3289,6 +3578,10 @@ async def search_candidates(
                 _sc_i = next((k for k, c in enumerate(out.candidates)
                               if c.video_id == _sc_best_vid), None)
                 out.best_index = _sc_i if _sc_i is not None else 0
+        elif scope_artist and out.candidates:
+            _sc_word = out.signals.get("ambiguous_word") or {}
+            _log.info("artist scope: guarantee skipped, ambiguous word %r (%s) "
+                      "-> ranker chooses", _sc_word.get("word"), _sc_word.get("song"))
 
         # --- official-first guard (2026-11-14, F1 incident B) ---
         # Prod incident: the ranker put the fan cut «Sonny Hayes - Lose My

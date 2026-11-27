@@ -55,6 +55,11 @@ searches; per-search state travels in the PipelineContext.
 """
 import logging
 import time
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    # только для аннотации возврата: на уровне модуля был бы цикл импорта
+    from services.llm_search import SearchOut
 
 from services.pipelines._diversity import artist_diversity_guard
 from services.pipelines.base import PipelineContext, SearchPipeline
@@ -177,6 +182,10 @@ class SimilarPipeline(SearchPipeline):
         f = _fields_from_extract(ctx.extract)
         intent, reference = f.intent, f.reference
         queries = f.queries
+        # (27.11.2026) Запросы LLM#1 в исходном виде: запас для передачи
+        # спасения, если защита от эха уберёт всех соседей (см. ниже).
+        hand = None
+        llm_queries = list(queries)
 
         # --- reference resolve for similar. Before the YouTube call: getSimilar
         # neighbors enter queries (empirics instead of LLM#1 guesses) and the
@@ -185,6 +194,9 @@ class SimilarPipeline(SearchPipeline):
         # as the legacy body did — the registry already normalized the routing
         # decision, and every downstream stage (ban, boost, scoring) keys on
         # the same raw string. ---
+        # (28.11.2026) streak для окна соседей: после передачи спасения окно
+        # начинается с нуля, см. ниже. Без передачи это прежний restart_streak.
+        streak = ctx.restart_streak or 0
         ref_resolved = {"artist": "", "track": "", "source": "llm", "neighbors": []}
         if intent == "similar" and isinstance(reference, dict) and (
                 (reference.get("artist") or "").strip() or (reference.get("track") or "").strip()):
@@ -198,6 +210,43 @@ class SimilarPipeline(SearchPipeline):
             if ref_resolved["descriptor_ref"]:
                 _log.info("similar: descriptor reference %r -> artist tracks allowed",
                           ref_resolved.get("artist"))
+            # (27.11.2026, прод 25.11: «Musical otange west coast love») опечатка
+            # в имени исполнителя: референс никто не подтвердил, соседей нет, а
+            # после исполнителя в запросе осталось название. Один поиск по фразе
+            # как написали называет настоящего исполнителя, и дальше идёт
+            # точный трек вместо придуманных «похожих» (в том инциденте человек
+            # получил Ty Dolla $ign «Or Nah»). Когда спасение не сработало,
+            # поток ниже прежний: поиск «похожего» без изменений.
+            from services.pipelines._typo_rescue import try_typo_rescue
+            rescued = await try_typo_rescue(ctx, reference, ref_resolved)
+            hand = rescued.get("handover") if isinstance(rescued, dict) else None
+            if hand:
+                # Песня нашлась, но человек её уже отверг («Не то» с запретом
+                # по названию). «Похожий» поиск получает настоящий референс:
+                # после «Не то» человек видит похожее на настоящую песню, а не
+                # придуманный LLM#1 вест-коуст хип-хоп. Запросы LLM#1 придуманы
+                # для несуществующего исполнителя: у настоящего есть соседи,
+                # они и ведут поиск. Соседей нет, остаются прежние запросы.
+                reference = {"artist": hand.get("artist") or "",
+                             "track": hand.get("track") or "",
+                             "source": None, "original": None}
+                ref_resolved = await _resolve_reference(
+                    reference, ctx.metadata_svc, trace=trace, bothub=ctx.bothub)
+                # Промахи шли по несуществующему имени: для настоящего
+                # референса счётчик с нуля, окно соседей не сдвигается. Иначе
+                # на третьем «Не то» окно уходило за список соседей, поиск
+                # шёл с пустым списком запросов, и человек получал «Не смог
+                # ничего подобрать».
+                streak = 0
+                ref_k = _ref_key(ref_resolved.get("artist") or "")
+                lead = (ref_resolved.get("neighbors") or [])[:_NEIGHBOR_QUERIES]
+                if any(_ref_key(n) != ref_k for n in lead):
+                    queries = []
+                f = f._replace(reference=reference, queries=queries)
+                _log.info("typo rescue: the found record is rejected, handing "
+                          "over to similar with the real reference")
+            elif rescued is not None:
+                return rescued
 
         # The reference's empirical neighbors lead discovery. An empty ref_key
         # cuts off "neighbor = the reference itself" (getSimilar never returns
@@ -213,7 +262,7 @@ class SimilarPipeline(SearchPipeline):
         # falls back to the (echo-guarded) LLM queries alone.
         if ref_resolved["neighbors"]:
             ref_k = _ref_key(ref_resolved["artist"])
-            offset = max(0, ctx.restart_streak or 0)
+            offset = max(0, streak)
             window = ref_resolved["neighbors"][offset:offset + _NEIGHBOR_QUERIES]
             neighbors = [n for n in window
                          if _ref_key(n) != ref_k]
@@ -229,6 +278,17 @@ class SimilarPipeline(SearchPipeline):
         # neighbor injection): a neighbor naming a rejected artist is the
         # same echo. No-op without excluded_titles. ---
         queries = _drop_echo_queries(queries, ctx.excluded_titles, ctx.excluded_artists)
+        if hand and not queries:
+            # (27.11.2026, третий круг ревью) После «Не то» на песне и на
+            # трёх её соседях защита от эха убирает каждый запрос, и человек
+            # снова получал «Не смог ничего подобрать». Остаются запросы
+            # LLM#1: они придуманы для несуществующего имени, но с настоящим
+            # референсом поиск по ним хотя бы не пустой.
+            queries = _drop_echo_queries(llm_queries, ctx.excluded_titles,
+                                         ctx.excluded_artists)
+            if queries:
+                _log.info("typo rescue: every leading neighbour is rejected, "
+                          "falling back to the LLM queries")
 
         # wave-3c s2: for a descriptor reference the artist's own tracks in
         # the queried sound ARE the answer — but the neighbor phrases sit in

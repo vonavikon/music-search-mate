@@ -155,18 +155,16 @@ async def test_init_sweeps_expired_rows(cache_dir):
 async def test_keys_carry_version_prefix_and_orphans_are_unreachable(cache_dir):
     k = search_cache.cache_key("query", "ru")
     assert k.startswith(f"v{search_cache.SCHEMA_VERSION}:")
-    assert k.startswith("v3:") and not k.startswith("v2:")
-    # (2026-11-24, v3, backlog 31) official preference guard + rank-tail
-    # demotion tags on the stored candidates, and the pick that follows the
-    # LLM's own candidate: an answer stored before them replayed the old
-    # order and could carry a lost pick (the reference ban re-pointed
-    # best_index by list position).
-    assert search_cache.SCHEMA_VERSION == 3
+    assert k.startswith("v4:") and not k.startswith("v3:")
+    # (2026-11-27, v4, wave 44) the typo rescue, the one-word «artist or
+    # song» choice, the rerank near-zero gate and the rank-id repair: an
+    # answer stored under v3 replays the old reading of the same query.
+    assert search_cache.SCHEMA_VERSION == 4
 
     # a row written under an OLD prefix (a pre-bump database) is orphaned:
     # every current-form key hashes differently, so the current lookup can
     # never match it — the row is dead weight until the TTL sweep takes it
-    old_k = "v2:" + k[len("v3:"):]
+    old_k = "v3:" + k[len("v4:"):]
     assert old_k != k
     await search_cache.init()  # create the schema before the raw insert
     async with aiosqlite.connect(_db_file(cache_dir)) as raw:

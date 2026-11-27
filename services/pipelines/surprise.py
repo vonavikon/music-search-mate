@@ -51,6 +51,11 @@ import logging
 import re
 import secrets
 import time
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    # только для аннотации возврата: на уровне модуля был бы цикл импорта
+    from services.llm_search import SearchOut
 
 from services import store as _default_store  # module-level functions: no instance to inject
 from services.pipelines.base import PipelineContext, SearchPipeline

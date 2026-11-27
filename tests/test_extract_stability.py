@@ -36,12 +36,10 @@ from services.llm_search import (
 )
 
 
-@pytest.fixture(autouse=True)
-def _no_ytdlp_network():
-    """Enrich step offline (same as tests/test_llm_search.py): the top-5
-    enrich would be a real yt-dlp call; the stub returns None."""
-    with patch("services.search._extract_info_no_dl", return_value=None):
-        yield
+# Enrich step offline: the shared conftest fixture no_ytdlp_network replaces
+# the yt-dlp entry point (extract_info -> None); _extract_info_no_dl itself
+# stays real.
+pytestmark = pytest.mark.usefixtures("no_ytdlp_network")
 
 
 # ════ helpers ════
@@ -683,31 +681,6 @@ async def test_mv_valve_error_never_breaks_miss_chain(monkeypatch, caplog):
 
     helper.assert_awaited_once()
     assert any("miss valve failed" in r.getMessage() for r in caplog.records)
-    mocks["insert_feedback"].assert_awaited_once()
-    mocks["_send_track"].assert_awaited_once()
-
-
-async def test_mv_missing_helper_miss_still_works(monkeypatch, caplog):
-    """Before agent A merges: no invalidate_extract_verdict in
-    services.llm_search — the lazy import raises ImportError, the valve is
-    skipped SILENTLY (no warning) and the miss chain is fully intact."""
-    import logging
-    from contextlib import ExitStack
-    from services import llm_search as lls
-    from bot.handler import handle_callback
-
-    monkeypatch.delattr(lls, "invalidate_extract_verdict", raising=False)
-
-    update, context = _mv_update_context("fb:m:7:0")
-    context.chat_data["q:7"] = _mv_state("black coffee and cifgarute")
-    mocks, patches = _mv_flow_patches()
-    with ExitStack() as stack:
-        for p in patches:
-            stack.enter_context(p)
-        with caplog.at_level(logging.WARNING, logger="bot.handler"):
-            await handle_callback(update, context)
-
-    assert not any("miss valve" in r.getMessage() for r in caplog.records)
     mocks["insert_feedback"].assert_awaited_once()
     mocks["_send_track"].assert_awaited_once()
 

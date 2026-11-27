@@ -785,10 +785,10 @@ async def init() -> None:
 
 
 async def aclose() -> None:
-    """Close the connection. The bot never calls this (it runs forever);
-    ONE-SHOT tools (scripts/warm_cache.py, diagnostics) MUST call it on
-    exit: the aiosqlite worker thread is non-daemon, so an unclosed
-    connection hangs the interpreter at shutdown."""
+    """Close the connection. The bot calls it on graceful shutdown
+    (bot/main.py); ONE-SHOT tools (scripts/warm_cache.py, diagnostics) MUST
+    call it on exit: the aiosqlite worker thread is non-daemon, so an
+    unclosed connection hangs the interpreter at shutdown."""
     await _reset()
 
 

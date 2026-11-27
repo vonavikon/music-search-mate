@@ -68,10 +68,6 @@ class MetaOut:
     artwork_url: str = ""  # iTunes artwork URL (for send_photo directly)
     artwork_path: str | None = None  # path to the downloaded artwork or None
 
-    @property
-    def has_artwork(self) -> bool:
-        return bool(self.artwork_path)
-
 
 def _slug(s: str) -> str:
     """Нормализация для сравнения «левая часть сплита == канал»: нижний
@@ -374,8 +370,12 @@ class _TTLCache:
             self._d.clear()
         self._d[key] = (time.time(), val)
 
-
-_SENTINEL = object()
+# (2026-11-27, О2) Временный сбой Last.fm на artist.getInfo: статус не 200,
+# кроме 404. Такой ответ кеш не принимает (сервис может ответить через час),
+# а наружу он отдаётся как обычный промах, None. Настоящий промах (404 или
+# error в теле ответа) кешируется на сутки как раньше. Ошибки сети и битый
+# JSON по-прежнему заканчиваются исключением и в кеш не попадают.
+_LASTFM_TRANSIENT = object()
 
 
 class MetadataService:
@@ -643,12 +643,20 @@ class MetadataService:
         name is needed even when bio is empty - autocorrect may have fixed a typo
         in the artist name, and the normalized name improves layer 3 (iTunes
         artwork) and toptags. None on a complete miss. Similar artists are
-        fetched separately via similar_artists() (sonic mode)."""
+        fetched separately via similar_artists() (sonic mode).
+        (2026-11-27, O2) A temporary failure (any non-200 but 404) answers
+        None as well, but is NOT cached: an hour later Last.fm may answer.
+        Only a real miss (404, or an error in the body) is cached for a day."""
         key = ("artistgetinfo", (artist or "").strip().lower())
         cached, hit = self._cache.get(key)
         if hit:
             return cached
         result = await _obs_ext("lastfm", self._artist_getinfo_uncached, artist)
+        if result is _LASTFM_TRANSIENT:
+            # (2026-11-27, О2) Временный сбой в кеш не попадает: следующий
+            # поиск спросит Last.fm заново. Наружу это обычный промах, None.
+            _log.debug("artist.getInfo %r: temporary failure, not cached", artist)
+            return None
         self._cache.put(key, result)
         return result
 
@@ -664,7 +672,9 @@ class MetadataService:
             },
         )
         if r.status_code != 200:
-            return None
+            # 404 значит, что исполнителя с таким именем нет: это промах, он
+            # кешируется. Любой другой код (429, 5xx) это временный сбой.
+            return None if r.status_code == 404 else _LASTFM_TRANSIENT
         data = r.json()
         ad = data.get("artist") or {}
         if not ad or "error" in data:
@@ -675,7 +685,32 @@ class MetadataService:
         bio_obj = ad.get("bio") or {}
         if isinstance(bio_obj, dict) and bio_obj.get("summary"):
             out["bio"] = bio_obj["summary"].split("<a")[0].strip()
+        # (2026-11-27, «valentino») Число слушателей (stats.listeners, Last.fm
+        # присылает его строкой) едет в том же кешируемом ответе: по нему поиск
+        # решает, всемирно известен ли исполнитель. Строка без числа или
+        # мусор вместо stats оставляют поле пустым, это честный «не знаем».
+        stats = ad.get("stats") or {}
+        if isinstance(stats, dict) and stats.get("listeners"):
+            try:
+                out["listeners"] = int(stats["listeners"])
+            except (TypeError, ValueError):
+                pass
         return out or None
+
+    async def artist_listeners(self, artist: str) -> int | None:
+        """Слушатели исполнителя по Last.fm (artist.getInfo, stats.listeners):
+        мера известности. Тот же кеш на сутки, что и у остального artist.getInfo,
+        поэтому повторное имя не ходит в сеть. None, когда числа нет: нет
+        ключа, пустое имя, промах, сбой сети или поле не прислано."""
+        name = (artist or "").strip()
+        if not self._lastfm_key or not name:
+            return None
+        try:
+            info = await self._artist_getinfo(name)
+        except Exception as e:
+            _log.debug("artist.getInfo listeners skipped: %s", str(e)[:100])
+            return None
+        return info.get("listeners") if isinstance(info, dict) else None
 
     async def similar_artists(self, artist: str, limit: int = 10) -> list[str]:
         """artist.getSimilar: the artist's empirical sonic neighbors. Last.fm builds

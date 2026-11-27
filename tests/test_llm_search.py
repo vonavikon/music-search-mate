@@ -17,15 +17,10 @@ from unittest.mock import patch, AsyncMock
 from services.llm_search import search_candidates, Candidate, _format_for_rank
 
 
-@pytest.fixture(autouse=True)
-def _no_ytdlp_network():
-    """Enrich step: top candidates are enriched via _extract_info_no_dl, which is
-    a real yt-dlp call. In pipeline tests the candidates are fake, so no network
-    is needed: the stub returns None (the yt-dlp layer is skipped, the enrich
-    path still executes offline). Unit tests for enrich_candidates live in
-    test_search.py with targeted mocks."""
-    with patch("services.search._extract_info_no_dl", return_value=None):
-        yield
+# Enrich step offline: the shared conftest fixture no_ytdlp_network replaces
+# the yt-dlp entry point (extract_info -> None); _extract_info_no_dl itself
+# stays real.
+pytestmark = pytest.mark.usefixtures("no_ytdlp_network")
 
 
 # ════ helpers ════
@@ -1285,10 +1280,11 @@ def test_show_performances_are_noise_but_show_must_go_on_not():
 
 
 @pytest.mark.asyncio
-async def test_resolve_composite_artist_keeps_reference():
+async def test_resolve_composite_artist_keeps_reference(monkeypatch):
     """A composite credit from track.search ("Akhenaton, La Cosca, DJ Pone") does not
     replace the user's reference: neighbors are looked up for Akhenaton, not the
     composite (getSimilar on the composite returned junk)."""
+    from services import llm_search as ls
     from services.llm_search import _resolve_reference
 
     class _Meta:
@@ -1298,6 +1294,14 @@ async def test_resolve_composite_artist_keeps_reference():
         async def similar_artists(self, artist, limit=10):
             return ["IAM"] if artist == "Akhenaton" else ["мусор"]
 
+    # The step-2 yt-dlp probe is created before track.search and dropped once
+    # Last.fm has answered. It used to stay offline only because the fake
+    # track.search never yields and the task was cancelled before it started:
+    # one await in the fake, and the probe would reach the entry point.
+    async def no_probe(queries, per_query=3, **kwargs):
+        return []
+
+    monkeypatch.setattr(ls, "search_metadata", no_probe)
     out = await _resolve_reference({"artist": "Akhenaton", "track": "Ultime Poursuite"},
                                    _Meta(), bothub=None)
     assert out["artist"] == "Akhenaton"      # the user's reference, not the composite
@@ -1763,7 +1767,7 @@ async def test_resolve_channel_fallback_rejects_aggregator_channel(monkeypatch, 
 
 
 @pytest.mark.asyncio
-async def test_resolve_warns_when_similar_discovery_empty(caplog):
+async def test_resolve_warns_when_similar_discovery_empty(monkeypatch, caplog):
     """A successful resolve followed by an empty getSimilar must log the
     'similar discovery: no neighbors' line (the s1 silent no-op)."""
     import logging
@@ -1775,6 +1779,13 @@ async def test_resolve_warns_when_similar_discovery_empty(caplog):
         async def similar_artists(self, artist, limit=10):
             return []
 
+    # The yt-dlp probe of step 2: substituted explicitly (as in
+    # test_resolve_composite_artist_keeps_reference), not left to the
+    # scheduling accident of a task cancelled before its first step
+    async def no_probe(queries, per_query=3, **kwargs):
+        return []
+
+    monkeypatch.setattr(ls, "search_metadata", no_probe)
     with caplog.at_level(logging.WARNING, logger="bot.llm_search"):
         out = await ls._resolve_reference(
             {"artist": "Bobby Vee", "track": "The Night Has a Thousand Eyes"},

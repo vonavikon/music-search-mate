@@ -4,7 +4,7 @@ Issues and pull requests are welcome. The project is run by one person, so for a
 
 ## Setup
 
-Same as [Installing](README.md#installing): Python 3.12+ venv, keys in `.env` copied from `.env.example`.
+Same as [Installing from source](README.md#installing-from-source): Python 3.12+ venv, keys in `.env` copied from `.env.example`.
 
 ## Tests
 
@@ -12,7 +12,7 @@ Tests run offline: external calls (LLM gateway, yt-dlp, Telegram, Last.fm) are m
 
 ```bash
 pip install -r requirements.txt -r requirements-dev.txt
-python -m pytest tests/ --tb=short --ignore=tests/smoke_runner.py -q
+python -m pytest tests/ --tb=short -q
 ```
 
 CI runs the same command on every push and pull request; keep it green.

@@ -30,12 +30,13 @@ Full quality video: [demo.mp4](assets/demo.mp4)
 [LLM #2: rank]          picks the best candidate, sets confidence; not confident enough
                         → asks a clarifying question instead of downloading
         ↓
-[track card]            top-1 with artwork and artist bio, "hit / miss" buttons
+[track card]            top-1 with artwork and artist bio, "hit / miss" buttons,
+                        plus refine, "similar" and a fact button
         ↓
-[download]              audio as a tagged file with embedded artwork; video in background
+[download]              audio as a tagged file with embedded artwork; video only by link
 ```
 
-Behind that common spine, the tail of the flow is split by intent: a router (`services/pipelines`, `route(intent)`) hands the extracted intent to its own pipeline. this_track gets a fuzzy confident-match shortcut that can skip the rank call, and superlative asks ("their first single") are fact-resolved through the web-grounded model before search; similar injects Last.fm neighbors of the reference into the queries and bans the reference itself from the results; mood builds candidate pools from real Last.fm tag charts instead of pure LLM guesses; from_source resolves the source with a web-grounded question, and "something like that song" markers switch it into similar mode; surprise picks deterministically, without a second LLM call, from the neighbors of the artists you previously marked as a hit. Unknown intents fall back to the legacy single pipeline that used to serve everything.
+Behind that common spine, the tail of the flow is split by intent: a router (`services/pipelines`, `route(intent)`) hands the extracted intent to its own pipeline. this_track gets a fuzzy confident-match shortcut that can skip the rank call, and superlative asks ("their first single") are fact-resolved through the web-grounded model before search; similar injects Last.fm neighbors of the reference into the queries and bans the reference itself from the results; mood builds candidate pools from real Last.fm tag charts instead of pure LLM guesses; from_source resolves the source with a web-grounded question, and "something like that song" markers switch it into similar mode; surprise picks at random among the top few candidates, without a second LLM call, from the neighbors of the artists you previously marked as a hit. Unknown intents fall back to the legacy single pipeline that used to serve everything.
 
 - **Similar searches.** The reference track is resolved through Last.fm `track.search` into a canonical artist, its neighbors (`getSimilar`) are injected into the search queries, and the reference itself is banned from the results.
 - **Feedback loop.** A "miss" tap remembers the rejected candidate and offers the next one; the follow-up search excludes what you already turned down.
@@ -44,7 +45,7 @@ Behind that common spine, the tail of the flow is split by intent: a router (`se
 ## Features
 
 - **Search by description:** a concrete track, "something similar to X", or "that song from the movie/game/ad"; the LLM picks the intent and rewrites the query for search.
-- **Downloads by link:** audio or video from an allowlist of hosts (YouTube, SoundCloud, Bandcamp, VK; the allowlist exists because an open URL would turn the container into an SSRF proxy). Video quality is picked with buttons, 480p to 1440p, through a codec cascade from native mp4 to a merged fallback.
+- **Downloads by link:** audio or video from an allowlist of hosts (YouTube, SoundCloud, Bandcamp, VK; the allowlist exists because an open URL would turn the container into an SSRF proxy). Video quality is picked with buttons, 240p to 1440p, through a codec cascade from native mp4 to a merged fallback.
 - **2 GB files:** uploads go through a self-hosted local Bot API server; without it the standard Telegram cloud API caps files at 50 MB.
 - **Tagged audio:** sent as a file with canonical artist/title/album tags and embedded album artwork (iTunes artwork when available, video thumbnail as fallback). The download path prefers native AAC in m4a, remuxes without re-encoding when possible, falls back to mp3 320k.
 - **Track card:** artwork, canonical artist, short bio, "hit / miss" buttons.
@@ -64,9 +65,17 @@ Behind that common spine, the tail of the flow is split by intent: a router (`se
 - **Right artist on cards:** when a video title hides the performer behind a film or series name ("Fight Club - This Is Your Life"), the card shows the real artist (The Dust Brothers), resolved via Last.fm.
 - **Prompt-injection gates:** known manipulation phrasings ("ignore previous instructions" and RU equivalents, attempts smuggled through the "not it:" restart channel) are cut before the first LLM call, so an attack costs zero model calls; a separate prefilter stops destructive how-to requests dressed as song searches. The hostile-input battery (prompt extraction, evasions, injections) is part of the test suite.
 - **Localization:** RU/EN for errors, statuses, buttons, and the clarifying questions the LLM asks; switch with /lang.
-- **Limits, in pieces not gigabytes:** 20 requests per hour per user, 100 searches a day on the live instance (code default 200, set by env) and 30 videos per day, 2 facts per day (cache hits are free), plus global daily budgets for everyone.
+- **Limits, in pieces not gigabytes:** 20 requests an hour per user; per day 200 searches, 200 downloads by link, 30 videos, 100 audio sends and 2 facts (cache hits are free), plus global daily budgets for everyone. These are the code defaults; a deployment sets its own values by env.
+- **Commands:** `/start`, `/help`, `/new` (fresh search), `/lang` (RU or EN) and `/donate` (Telegram Stars) are in the menu; `/stats` is not in the menu and answers only the owner (`BOT_OWNER_ID`).
+- **What is stored:** search texts and "hit / miss" taps are kept for 180 days (`DATA_RETENTION_DAYS`), then deleted by a daily cleanup; a track fact is cached for 30 days.
 - **Honest progress:** a percent progress bar (updates roughly every 3% / 1.2 s) and a separate "preparing file" stage while the file is converted, tagged, and uploaded.
 - **Observability:** a SQLite funnel of request outcomes (ok / clarify / empty / blocked / limit / error) and optional Langfuse tracing of every pipeline stage; tracing stays off without keys.
+
+## Web site
+
+The same engine runs a public web site, [musicsearchmate.pro](https://musicsearchmate.pro) (a FastAPI app in `web/`). A search returns a track card, the whole track plays in a player docked at the bottom of the page, and the full tagged file can be downloaded (30 downloads a day per IP by default, `WEB_DOWNLOAD_DAILY_LIMIT`). The interface is in Russian and English. A link to a track on SoundCloud, Bandcamp or VK pasted into the search field opens a card too. A card can be shared by a link, `/t/<videoId>`, which comes with a track preview in messengers. Searches are limited to three an hour per visitor by default.
+
+The site has its own public repository, [music-search-mate-web](https://github.com/vonavikon/music-search-mate-web), with its code and tests. This repository ships the bot and the shared engine.
 
 ## Installing from source
 
@@ -88,7 +97,7 @@ Keys in `.env`:
 - `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` / `LANGFUSE_HOST`: optional tracing; without keys tracing is off.
 - `TG_API_ID` / `TG_API_HASH` / `LOCAL_BOT_API_URL`: optional local Bot API server for files up to 2 GB (your own app credentials from my.telegram.org). Without it the 50 MB cloud limit applies. When switching a bot to the local server for the first time, call `logOut` against api.telegram.org once, or updates keep going to the cloud.
 
-Tests: 612 tests, all offline against mocks, no network needed. Beyond the unit suite, a scenario acceptance runner replays 35 scripted scenarios against the live gateway, 12 of them a hostile security battery (prompt injections, homoglyph and spaced-out evasions).
+Tests cover the bot and the engine (the site has its own suite in its repository) and run offline against mocks, no network needed. Beyond the unit suite, a live acceptance runner in the private repo (`scripts/acceptance_run.py`) replays scripted scenarios against the real YouTube, Last.fm and the model, including a battery of hostile requests (prompt injections, homoglyph and spaced-out evasions).
 
 ```bash
 .venv/bin/python -m pytest -q
@@ -102,7 +111,7 @@ There is also a real-network smoke gate (`make smoke`, ~2 minutes) that hits the
 docker compose -f docker-compose.public.yml up -d
 ```
 
-The image is built from this repository: Python 3.12-slim, ffmpeg, deno (a JS runtime yt-dlp needs for YouTube's n-challenge), and the nightly yt-dlp build over the pinned stable one.
+The image is built from this repository: Python 3.12-slim, ffmpeg, deno (a JS runtime yt-dlp needs for YouTube's n-challenge), and a nightly yt-dlp build installed on top of the stable release. `requirements.txt` only sets a lower bound for yt-dlp (`yt-dlp>=2025.5.22`), so a plain `pip install` gives the stable release; the image upgrades it to the nightly, which tracks YouTube changes faster.
 
 ## Architecture
 
@@ -126,10 +135,19 @@ services/
   tag_enrichment.py           writes canonical tags and artwork into the file (ffmpeg)
   match_score.py              deterministic rule-based match score that guards auto-download
   store.py                    SQLite (aiosqlite): queries, feedback, usage limits, caches
+  cache_api.py                msm-cache: HTTP facade over the shared metadata cache
+                              (token-protected, loopback only); the site reads the
+                              bot's cards, bios and facts through it
   observability.py            circuit breaker for upstreams, PII redaction in logs
   tracing.py                  optional Langfuse tracing, one trace per search
+web/
+  app.py                      FastAPI site musicsearchmate.pro: search (JSON and SSE),
+                              audio stream of the track, file download, share pages, limits, events
+  pipeline.py                 the site's wrapper over the same engine (services/): card
+                              metadata and the refine pool
 config.py                     env config: models, limits, allowlists, retention
-tests/                        612 tests, offline mocks, pytest
+tests/                        offline tests with mocks for the bot and the
+                              engine; pytest
 ```
 
 ## Status
@@ -138,7 +156,7 @@ A pet project with one maintainer. Version 1.24.0 (November 2026); the public in
 
 The project grew from real usage, not a roadmap: slowed-down and sped-up upload variants were breaking tags and artwork until the candidate filter learned to drop them; group mode was rebuilt after complaints from live group chats; the local Bot API server appeared when the 50 MB cloud ceiling became the actual limit.
 
-Limitations, honestly: search quality depends on how well the LLM understands you, and when it is unsure it will ask back instead of guessing; yt-dlp lives on YouTube internals, so when YouTube changes something, downloads can break until the nightly build catches up; you need your own API keys for the LLM gateway (Last.fm too, if you want the metadata layer); and the pace of fixes is one person's.
+Limitations, honestly: search quality depends on how well the LLM understands you, and when it is unsure it will ask back instead of guessing; yt-dlp lives on YouTube internals, so when YouTube changes something, downloads can break until a new build fixes it (the Docker image takes the nightly builds, a source install gets the stable release from pip); you need your own API keys for the LLM gateway (Last.fm too, if you want the metadata layer); and the pace of fixes is one person's.
 
 ## License
 

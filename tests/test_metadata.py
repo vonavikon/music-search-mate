@@ -448,6 +448,15 @@ async def test_resolve_strips_artist_prefix_from_track(monkeypatch):
         return {}
     monkeypatch.setattr(svc, "_lastfm_getinfo", fake_lastfm)
 
+    # остальные внешние вызовы каскада — тоже молчат (как в
+    # test_resolve_title_split_no_crash): проверяется только гигиена трека
+    async def fake_toptags(artist):
+        return ""
+    async def fake_itunes(artist, track, video_id):
+        return {}
+    monkeypatch.setattr(svc, "_artist_toptags", fake_toptags)
+    monkeypatch.setattr(svc, "_itunes_resolve", fake_itunes)
+
     info = {
         "channel": "V $ X V PRiNCE",
         "title": "V $ X V PRiNCE - Не интересно",
@@ -475,11 +484,13 @@ class TestPrettyTitle:
 
 
 @pytest.mark.asyncio
-async def test_resolve_title_split_no_crash(monkeypatch):
+async def test_resolve_title_split_no_crash(monkeypatch, caplog):
     """Regression for a production crash (UnboundLocalError in sources): a full
     resolve() of a track without a Content ID artist, where the artist yields an "X - Y" title split."""
+    import logging
     from services.metadata import MetadataService
     svc = MetadataService("k")
+    caplog.set_level(logging.INFO, logger="bot.metadata")
 
     async def gi(artist):  # _artist_getinfo
         return {"artist": "Fonky Family"} if "onky" in artist else None
@@ -498,7 +509,12 @@ async def test_resolve_title_split_no_crash(monkeypatch):
          "channel": "Fonky Family", "duration": 263},
         "0YhXGXdtBfM")
     assert out.artist == "Fonky Family"
-    assert "title-split"  # the mechanism is alive (artist confirmed)
+    # механизм жив, и это видно, а не «истинно по умолчанию»: артист взят из
+    # сплита заголовка (getInfo подтвердил его — источник title-split), жанр
+    # дошёл от artist-level шага, iTunes промолчал; итог каскада — строка
+    # источников в журнале
+    assert out.genre == "french hip hop"
+    assert "| ytdlp+title-split+lastfm-artist" in caplog.text
     await svc.aclose()
 
 
@@ -571,3 +587,184 @@ class TestStripVersions:
         assert _clean_channel("Radiohead") == "Radiohead"
         assert _clean_channel("AC/DC") == "AC/DC"
         assert _clean_channel("") == "Unknown Artist"
+
+
+# ════ artist.getInfo: слушатели исполнителя (2026-11-27, «valentino») ════
+
+def _lfm_artist_payload(listeners="110642", with_stats=True):
+    """A Last.fm artist.getInfo JSON payload; stats.listeners comes as a string."""
+    artist = {"name": "Valentino",
+              "bio": {"summary": "Serbian rapper <a href=\"x\">Read more</a>"}}
+    if with_stats:
+        artist["stats"] = {"listeners": listeners, "playcount": "830938"}
+    return {"artist": artist}
+
+
+class TestArtistListeners:
+    """MetadataService.artist_listeners: the fame measure of the ambiguous
+    mode of the search (services/pipelines/this_track.py). Last.fm listeners
+    of the artist, None whenever the number is not known. Network: the
+    suite-wide autouse _no_network (tests/conftest.py)."""
+
+    @staticmethod
+    def _svc(monkeypatch, responses):
+        """A service over a fake HTTP get: every call takes the next response
+        (a _FakeResp or an exception to raise) and is recorded with its params."""
+        from services.metadata import MetadataService
+        svc = MetadataService("k")
+        calls = []
+
+        async def fake_get(url, params=None):
+            calls.append(params)
+            answer = responses[min(len(calls) - 1, len(responses) - 1)]
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+        monkeypatch.setattr(svc._http, "get", fake_get)
+        return svc, calls
+
+    @pytest.mark.asyncio
+    async def test_number(self, monkeypatch):
+        """The number from stats.listeners (Last.fm sends it as a string),
+        asked by artist.getInfo."""
+        svc, calls = self._svc(monkeypatch, [_FakeResp(payload=_lfm_artist_payload("110642"))])
+        assert await svc.artist_listeners("Valentino") == 110642
+        assert calls[0]["method"] == "artist.getInfo"
+        assert calls[0]["artist"] == "Valentino"
+        await svc.aclose()
+
+    @pytest.mark.asyncio
+    async def test_miss(self, monkeypatch):
+        """No number: a Last.fm error, a non-200, an artist without stats,
+        a value that is not a number. None each time, never a guess."""
+        cases = [
+            _FakeResp(payload={"error": 6, "message": "not found"}),
+            _FakeResp(status_code=500),
+            _FakeResp(payload=_lfm_artist_payload(with_stats=False)),
+            _FakeResp(payload=_lfm_artist_payload(listeners="lots")),
+            _FakeResp(payload={"artist": {"stats": "110642"}}),
+        ]
+        for answer in cases:
+            svc, _calls = self._svc(monkeypatch, [answer])
+            assert await svc.artist_listeners("Valentino") is None
+            await svc.aclose()
+
+    @pytest.mark.asyncio
+    async def test_miss_without_a_key_or_a_name(self, monkeypatch):
+        """No key or no name: None before any HTTP (the gate of the other
+        Last.fm methods)."""
+        from services.metadata import MetadataService
+        svc = MetadataService("k")
+        asked = []
+
+        async def never(url, params=None):
+            asked.append(url)
+            return _FakeResp(payload=_lfm_artist_payload())
+        monkeypatch.setattr(svc._http, "get", never)
+        svc._lastfm_key = ""
+        assert await svc.artist_listeners("Valentino") is None
+        svc._lastfm_key = "k"
+        assert await svc.artist_listeners("   ") is None
+        assert asked == []
+        await svc.aclose()
+
+    @pytest.mark.asyncio
+    async def test_failure(self, monkeypatch):
+        """A transport error or a broken body: None, nothing is raised (the
+        search must not depend on the auxiliary layer)."""
+        for boom in (RuntimeError("network down"),
+                     _FakeResp(raise_exc=ValueError("not json"))):
+            svc, _calls = self._svc(monkeypatch, [boom])
+            assert await svc.artist_listeners("Valentino") is None
+            await svc.aclose()
+
+    @pytest.mark.asyncio
+    async def test_cached_single_http_call(self, monkeypatch):
+        """The day cache of artist.getInfo: the same artist in any spelling
+        is one HTTP call, and the other readers of artist.getInfo see the
+        number in the same entry."""
+        svc, calls = self._svc(monkeypatch, [_FakeResp(payload=_lfm_artist_payload("110642"))])
+        assert await svc.artist_listeners("Valentino") == 110642
+        assert await svc.artist_listeners(" valentino ") == 110642
+        assert len(calls) == 1
+        assert (await svc._artist_getinfo("VALENTINO"))["listeners"] == 110642
+        assert len(calls) == 1
+        await svc.aclose()
+
+    @pytest.mark.asyncio
+    async def test_a_cached_entry_without_the_number(self, monkeypatch):
+        """A cached getInfo entry without the number (Last.fm sent no stats
+        earlier in the day) answers None and costs no HTTP call: the miss
+        is not retried behind the cache's back."""
+        from services.metadata import MetadataService
+        svc = MetadataService("k")
+        asked = []
+
+        async def never(url, params=None):
+            asked.append(url)
+            return _FakeResp(payload=_lfm_artist_payload())
+        monkeypatch.setattr(svc._http, "get", never)
+        svc._cache.put(("artistgetinfo", "valentino"), {"artist": "Valentino", "bio": "x"})
+        assert await svc.artist_listeners("Valentino") is None
+        assert asked == []
+        await svc.aclose()
+
+    @pytest.mark.asyncio
+    async def test_temporary_failure_is_not_cached(self, monkeypatch):
+        """(O2) A non-200 answer other than 404 is a temporary failure: it
+        answers None and stays out of the day cache. The next search asks
+        Last.fm again and gets the number once the service is fine."""
+        for status in (500, 503, 429):
+            svc, calls = self._svc(monkeypatch, [
+                _FakeResp(status_code=status),
+                _FakeResp(payload=_lfm_artist_payload("110642"))])
+            assert await svc.artist_listeners("Valentino") is None
+            assert await svc.artist_listeners("Valentino") == 110642
+            assert len(calls) == 2, status
+            await svc.aclose()
+
+    @pytest.mark.asyncio
+    async def test_real_miss_is_cached(self, monkeypatch):
+        """(O2) 404 and a Last.fm error in the body are real misses: cached
+        for the day as before, one HTTP call for both searches."""
+        for answer in (_FakeResp(status_code=404),
+                       _FakeResp(payload={"error": 6, "message": "not found"})):
+            svc, calls = self._svc(monkeypatch, [
+                answer, _FakeResp(payload=_lfm_artist_payload("110642"))])
+            assert await svc.artist_listeners("Valentino") is None
+            assert await svc.artist_listeners("Valentino") is None
+            assert len(calls) == 1
+            await svc.aclose()
+
+    @pytest.mark.asyncio
+    async def test_transport_error_is_not_cached(self, monkeypatch):
+        """A dead network was never cached; it stays that way."""
+        svc, calls = self._svc(monkeypatch, [
+            RuntimeError("network down"), _FakeResp(payload=_lfm_artist_payload("110642"))])
+        assert await svc.artist_listeners("Valentino") is None
+        assert await svc.artist_listeners("Valentino") == 110642
+        assert len(calls) == 2
+        await svc.aclose()
+
+    @pytest.mark.asyncio
+    async def test_a_temporary_failure_is_a_plain_miss_for_the_other_readers(self, monkeypatch):
+        """The other readers of artist.getInfo (resolve, the title split,
+        the warm scripts) get None as before: only the cache changed."""
+        svc, calls = self._svc(monkeypatch, [
+            _FakeResp(status_code=503), _FakeResp(payload=_lfm_artist_payload())])
+        assert await svc._artist_getinfo("Valentino") is None
+        info = await svc._artist_getinfo("Valentino")
+        assert info["artist"] == "Valentino" and info["listeners"] == 110642
+        assert len(calls) == 2
+        await svc.aclose()
+
+    @pytest.mark.asyncio
+    async def test_stats_of_another_type_is_ignored(self, monkeypatch):
+        """(the survived mutation R25 of the review) A string, a number or
+        a list where the stats object belongs is skipped: the artist is
+        still read and nothing is raised, whoever the reader is."""
+        for stats in ("110642", ["110642"], 110642, None):
+            svc, _calls = self._svc(monkeypatch, [
+                _FakeResp(payload={"artist": {"name": "Valentino", "stats": stats}})])
+            assert await svc._artist_getinfo("Valentino") == {"artist": "Valentino"}
+            await svc.aclose()

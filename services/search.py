@@ -137,7 +137,8 @@ def _extract_one_sc(query: str, per_query: int) -> list[dict]:
     return out
 
 
-async def search_metadata(queries: list[str], per_query: int = 20, on_progress=None) -> list[dict]:
+async def search_metadata(queries: list[str], per_query: int = 20, on_progress=None,
+                          *, allow_soundcloud: bool = True) -> list[dict]:
     """Parallel search across YouTube + SoundCloud (yt-first with early exit).
 
     Phase order: all YouTube queries run in parallel (as_completed); once the
@@ -147,6 +148,9 @@ async def search_metadata(queries: list[str], per_query: int = 20, on_progress=N
     of which 1-3 get shown). SoundCloud
     kicks in ONLY if YouTube underfilled below _POOL_FLOOR — a rare case, and it
     was exactly a hung scsearch that produced a latency tail at the SC timeout.
+    (2026-11-27) allow_soundcloud=False turns that shortfall phase off for a
+    caller that wants YouTube alone (the typo-rescue probe of the similar
+    pipeline: one short search, no second platform).
 
     Dedup by normalized title+channel: a SoundCloud duplicate of an already taken
     YouTube track becomes its fallback_url; SC tracks without a duplicate become
@@ -280,7 +284,7 @@ async def search_metadata(queries: list[str], per_query: int = 20, on_progress=N
                 t.cancel()
 
     # --- phase 2: SoundCloud only on shortfall (usually skipped) ---
-    if len(merged) < _POOL_FLOOR:
+    if allow_soundcloud and len(merged) < _POOL_FLOOR:
         log.info("search pool underfilled (yt=%d < %d) — trying soundcloud",
                  len(merged), _POOL_FLOOR)
         sc_tasks = {asyncio.ensure_future(one_sc(q)): q for q in queries}
@@ -413,9 +417,9 @@ async def enrich_candidates(
 
 
 def _yt_cookiefile() -> str | None:
-    """Cookies from a logged-in session pass YouTube's datacenter-IP bot check
-    (a LOGIN_REQUIRED wave since 2026-10-06). The file is mounted from
-    ./secrets; no file -> None, previous behavior."""
+    """Path to the yt-dlp cookie file (env YTDLP_COOKIEFILE) when it exists,
+    else None: without a logged-in session YouTube may answer LOGIN_REQUIRED
+    to datacenter addresses."""
     p = os.getenv("YTDLP_COOKIEFILE")
     return p if p and os.path.exists(p) else None
 

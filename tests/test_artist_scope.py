@@ -16,7 +16,10 @@ Contract under test:
     when it holds >= 5 matches;
   - matching evidence: channel minus " - Topic", enriched canonical artist,
     or the artist name in the title as whole words (word boundary,
-    case-insensitive);
+    case-insensitive); (2026-11-27, O1) the title word counts only while
+    the title's «Artist - Track» credit (when there is one) IS the scope
+    artist: a namesake song by somebody else («Ayra Starr - Rush» under
+    «Rush») is NOT a match;
   - rank note: the scope artist is rendered as the «Исполнитель-запрос:»
     line of the ranker input, non-matches flagged [чужой?], and the
     transport key never leaks into the Сигналы join;
@@ -40,12 +43,10 @@ from unittest.mock import patch
 from services.llm_search import Candidate, _format_for_rank, _scope_match, search_candidates
 
 
-@pytest.fixture(autouse=True)
-def _no_ytdlp_network():
-    """Same guard as tests/test_llm_search.py: the enrich step must not
-    touch the network (candidates here are fake)."""
-    with patch("services.search._extract_info_no_dl", return_value=None):
-        yield
+# Enrich step offline: the shared conftest fixture no_ytdlp_network replaces
+# the yt-dlp entry point (extract_info -> None); _extract_info_no_dl itself
+# stays real.
+pytestmark = pytest.mark.usefixtures("no_ytdlp_network")
 
 
 # ════ helpers ════
@@ -352,6 +353,42 @@ def test_scope_match_fan_channel_needs_title_words():
            "channel": "Cover Nation"}
     assert _scope_match(yes, "Depeche Mode"), \
         "the artist named in the title (any case) IS his song's upload"
+
+
+def test_scope_match_title_word_needs_the_credit_to_agree():
+    """(2026-11-27, O1) A dashed title names its performer. When the credit
+    is not the scope artist, the scope artist's word in the title is the
+    name of SOMEBODY ELSE'S song: not a match, whatever the third evidence
+    says. The namesake song then gets [чужой?] and the pool guarantee sinks
+    it (the end-to-end cases live in tests/test_ambiguous_word.py)."""
+    namesake = {"video_id": "v1", "title": "Ayra Starr - Rush (Official Video)",
+                "channel": "Ayra Starr"}
+    assert not _scope_match(namesake, "Rush")
+    # a reversed upload of the artist's own song has the same shape: on a
+    # foreign channel it is not a match either, on his own channel it is
+    reversed_upload = {"video_id": "v2", "title": "Enjoy the Silence - Depeche Mode",
+                       "channel": "Fan Uploads"}
+    assert not _scope_match(reversed_upload, "Depeche Mode")
+    assert _scope_match(dict(reversed_upload, channel="Depeche Mode"), "Depeche Mode")
+    # the credit may carry a guest, and «&» is spelled the same on both sides
+    assert _scope_match({"video_id": "v3", "title": "Depeche Mode feat. Someone - Song",
+                         "channel": "Fan Uploads"}, "Depeche Mode")
+    assert _scope_match({"video_id": "v4", "title": "Simon & Garfunkel - The Boxer",
+                         "channel": "Fan Uploads"}, "Simon & Garfunkel")
+    # an upload label before the dash is no credit: the old rule stands
+    assert _scope_match({"video_id": "v5", "title": "Live - Depeche Mode Hits",
+                         "channel": "Fan Uploads"}, "Depeche Mode")
+    # (2026-11-27, third review round) a bare title carries no credit: on a
+    # platform channel the channel alone decides («Rush» on «AyraStarrVEVO»
+    # is Ayra Starr's song, on «Rush - Topic» it is Rush's); on an ordinary
+    # channel the word rule stands
+    assert not _scope_match({"video_id": "v6", "title": "Rush", "channel": "AyraStarrVEVO"}, "Rush")
+    assert _scope_match({"video_id": "v7", "title": "Rush", "channel": "Rush - Topic"}, "Rush")
+    assert _scope_match({"video_id": "v8", "title": "Rush", "channel": "Fan Uploads"}, "Rush")
+    # the credit must name the scope WHOLE: a longer name that merely
+    # contains the word is another artist (two live «valentino» runs)
+    assert not _scope_match({"video_id": "v9", "title": "Valentino Khan - Deep Down Low",
+                             "channel": "OWSLA"}, "Valentino")
 
 
 def test_scope_match_word_boundary_not_substring():

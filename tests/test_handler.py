@@ -6,15 +6,14 @@ integration level (llm_search, media). These tests verify:
 2. A callback query does not crash (edge)
 3. A double-submit does not create a race (lock)
 """
-import json
 import pytest
 import asyncio
 from contextlib import contextmanager
 from unittest.mock import patch, AsyncMock, MagicMock
 from datetime import datetime, timezone
 
-from telegram import Update, Message, Chat, User, CallbackQuery, MessageEntity
-from telegram.ext import CommandHandler, MessageHandler, CallbackQueryHandler, filters
+from telegram import Update, Message, Chat, User, MessageEntity
+from telegram.ext import CommandHandler, MessageHandler, filters
 
 from bot.handler import handle_start, handle_message, handle_callback
 from services.llm_search import Candidate, SearchOut
@@ -54,26 +53,6 @@ def _text_update(text, user_id=123, chat_id=456):
         entities=entities,
     )
     return Update(update_id=1, message=msg)
-
-
-def _callback_update(data, user_id=123):
-    user = User(id=user_id, is_bot=False, first_name="Test")
-    chat = Chat(id=456, type="private")
-    msg = Message(
-        message_id=1,
-        date=datetime.now(timezone.utc),
-        chat=chat,
-        from_user=user,
-        text="old",
-    )
-    cq = CallbackQuery(
-        id="fake_callback_id",
-        from_user=user,
-        chat_instance="ci",
-        message=msg,
-        data=data,
-    )
-    return Update(update_id=2, callback_query=cq)
 
 
 @contextmanager
@@ -312,7 +291,7 @@ def test_caption_includes_bio_after_genre():
     meta = MetaOut(artist="The Beatles", track="Yesterday", year="1965",
                    album="Help!", genre="rock, 60s", bio="A nostalgic song about loss.")
     track = Candidate("v1", "Yesterday", "The Beatles", 200, 1000)
-    caption = _caption(meta, track, "high")
+    caption = _caption(meta, track)
     lines = caption.split("\n")
     assert any(l.startswith("🏷️") for l in lines)
     assert any(l.startswith("ℹ️") for l in lines)
@@ -326,7 +305,7 @@ def test_caption_no_bio_line_when_absent():
     from services.metadata import MetaOut
     from services.llm_search import Candidate
     meta = MetaOut(artist="A", track="T", bio="")
-    caption = _caption(meta, Candidate("v1", "T", "A", 200, 1000), "high")
+    caption = _caption(meta, Candidate("v1", "T", "A", 200, 1000))
     assert "ℹ️" not in caption
 
 
@@ -605,7 +584,7 @@ def test_caption_hard_cap_1024():
         channel = "ch"
         rationale = ""
 
-    cap = _caption(_M(), _T(), "high", "V" * 3000)
+    cap = _caption(_M(), _T())
     assert len(cap) <= 1024
     # title/artist are normally not truncated — a regular caption stays complete
     class _M2:
@@ -615,7 +594,7 @@ def test_caption_hard_cap_1024():
         year = "1982"
         genre = "pop"
         bio = "Коротко о треке."
-    cap2 = _caption(_M2(), _T(), "high", "Тот самый бас.")
+    cap2 = _caption(_M2(), _T())
     assert "Billie Jean" in cap2 and "Michael Jackson" in cap2 and "Коротко" in cap2
 
 
@@ -697,7 +676,6 @@ class TestAllowlist:
     def test_denied_outside_list(self, fake_config):
         from types import SimpleNamespace
         from bot.handler import _denied
-        import telegram
         cfg = fake_config
         cfg = SimpleNamespace(**{**cfg.__dict__, "allowed_user_ids": (111,)})
         ctx = SimpleNamespace(bot_data={"cfg": cfg})
@@ -800,7 +778,6 @@ async def test_sim_cache_serves_next_from_pool():
     )
     upd = SimpleNamespace(effective_chat=SimpleNamespace(id=1))
     user = SimpleNamespace(id=42)
-    q = SimpleNamespace()
 
     with patch("bot.handler.get_session", new=AsyncMock(return_value={"shown_ids": ["n2"]})):
         with patch("bot.handler._send_track", new=AsyncMock(return_value=True)) as ms:
@@ -857,7 +834,6 @@ class TestButtonLabel:
 @pytest.mark.asyncio
 async def test_wtp_survey_anti_spam(monkeypatch, tmp_path):
     """Survey: cap of 3 shows, permanent optout, at most once per 7 days."""
-    import time as _t
     monkeypatch.setattr("services.store.DB_PATH", str(tmp_path / "test.db"))
     from services.store import (init_db, should_show_survey, save_survey_shown,
                                 save_survey_response)
@@ -879,7 +855,6 @@ async def test_check_limits_search_daily(tmp_path, monkeypatch):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock, patch
     from bot.handler import _check_limits
-    import config as _cfg
 
     cfg = SimpleNamespace(
         search_daily_limit=5, url_daily_limit=5,
@@ -1042,7 +1017,7 @@ def test_caption_has_no_auto_fact():
     track = Candidate("v1", "Test Track", "Test Artist", 200, 1000,
                       url="https://a.example/v1")
     meta = MetaOut(artist="Test Artist", track="Test Track", bio="Хорошее био")
-    text = _caption(meta, track, "high")
+    text = _caption(meta, track)
     assert "Хорошее био" in text
     assert "💡" not in text
 
@@ -1103,10 +1078,6 @@ class TestGroupGate:
     to the bot's message); with privacy OFF it receives every group message —
     without this gate the bot would react to every member's chatter."""
 
-    def _ctx(self, bot_id=999):
-        from types import SimpleNamespace
-        return SimpleNamespace(bot=SimpleNamespace(id=bot_id))
-
     def _group_update(self, text=None, caption=None, reply_from=None):
         user = User(id=123, is_bot=False, first_name="Test")
         chat = Chat(id=-100, type="supergroup")
@@ -1133,34 +1104,34 @@ class TestGroupGate:
     def test_private_always_addressed(self):
         from bot.handler import _addressed_to_bot
         upd = _text_update("просто трёп без упоминания")
-        assert _addressed_to_bot(upd, self._ctx()) is True
+        assert _addressed_to_bot(upd) is True
 
     def test_group_mention_addressed(self):
         from bot.handler import _addressed_to_bot
         upd = self._group_update(text="@music_search_mate_bot найди трек для тренировок")
-        assert _addressed_to_bot(upd, self._ctx()) is True
+        assert _addressed_to_bot(upd) is True
 
     def test_group_dev_bot_mention_addressed(self):
         from bot.handler import _addressed_to_bot
         upd = self._group_update(text="@music_search_dev_bot что-нибудь")
-        assert _addressed_to_bot(upd, self._ctx()) is True
+        assert _addressed_to_bot(upd) is True
 
     def test_group_plain_text_silent(self):
         from bot.handler import _addressed_to_bot
         upd = self._group_update(text="ребят, кто видел новый клип?")
-        assert _addressed_to_bot(upd, self._ctx()) is False
+        assert _addressed_to_bot(upd) is False
 
     def test_group_mention_suffix_not_matched(self):
         # the @not_music_search_mate_bot suffix trick does not open the gate
         from bot.handler import _addressed_to_bot
         upd = self._group_update(text="пишите @not_music_search_mate_bot в лс")
-        assert _addressed_to_bot(upd, self._ctx()) is False
+        assert _addressed_to_bot(upd) is False
 
     def test_group_reply_to_bot_now_silent(self):
         # A reply to the bot's message no longer triggers the bot (user's choice)
         from bot.handler import _addressed_to_bot
-        upd = self._group_update(text="ещё раз", reply_from=999)  # 999 = the bot id in ctx
-        assert _addressed_to_bot(upd, self._ctx(bot_id=999)) is False
+        upd = self._group_update(text="ещё раз", reply_from=999)  # a reply to "the bot"
+        assert _addressed_to_bot(upd) is False
 
     def test_progress_bar(self):
         from bot.handler import _progress_bar
@@ -1171,13 +1142,13 @@ class TestGroupGate:
     def test_group_reply_to_other_silent(self):
         from bot.handler import _addressed_to_bot
         upd = self._group_update(text="согласен", reply_from=777)  # someone else's message
-        assert _addressed_to_bot(upd, self._ctx(bot_id=999)) is False
+        assert _addressed_to_bot(upd) is False
 
     def test_group_caption_mention_addressed(self):
         # media with an @mention in the caption (handle_unsupported is gated too)
         from bot.handler import _addressed_to_bot
         upd = self._group_update(caption="@music_search_mate_bot что за трек?")
-        assert _addressed_to_bot(upd, self._ctx()) is True
+        assert _addressed_to_bot(upd) is True
 
 
 class TestErrorClassifier:
@@ -1234,10 +1205,18 @@ class TestErrorI18n:
             assert "Nov 4" in msg and "03:00 MSK" in msg
 
     def test_month_en(self):
+        """English reset date names exactly one English month and carries no
+        Cyrillic (until 27.11 the check accepted any single month name in any
+        string, a Russian one included)."""
+        import datetime as dt
+        import re
         from bot.handler import _daily_reset_str
-        assert any(m in _daily_reset_str("en") for m in
-                   ("Jan", "Feb", "Mar", "Apr", "May", "Jun",
-                    "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"))
+        months = ("Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                  "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+        text = _daily_reset_str("en")
+        tomorrow = dt.datetime.now(dt.timezone.utc).date() + dt.timedelta(days=1)
+        assert text == f"{months[tomorrow.month - 1]} {tomorrow.day}"
+        assert not re.search("[А-Яа-яЁё]", text), text
 
 
 class TestStatusI18n:
@@ -2083,7 +2062,7 @@ async def test_dlv_button_shows_full_picker(app, fake_config):
     media = MagicMock()
     media.download_video = AsyncMock()
 
-    update = _video_cb_update(f"dlv:5:0")
+    update = _video_cb_update("dlv:5:0")
     context = _video_context(fake_config, media)
     with patch("bot.handler._load_state",
                AsyncMock(return_value={"candidates": [track]})), \

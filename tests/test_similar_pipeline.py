@@ -43,12 +43,10 @@ from services.pipelines.legacy import LegacyPipeline
 from services.pipelines.similar import SimilarPipeline
 
 
-@pytest.fixture(autouse=True)
-def _no_ytdlp_network():
-    """Same guard as test_llm_search.py: the enrich step must not touch the
-    network (candidates here are fake)."""
-    with patch("services.search._extract_info_no_dl", return_value=None):
-        yield
+# Enrich step offline: the shared conftest fixture no_ytdlp_network replaces
+# the yt-dlp entry point (extract_info -> None); _extract_info_no_dl itself
+# stays real.
+pytestmark = pytest.mark.usefixtures("no_ytdlp_network")
 
 
 # ════ helpers (canned fixtures from test_llm_search.py, similar tests) ════

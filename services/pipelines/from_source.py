@@ -7,8 +7,8 @@ bothub.sonar_enabled; a resolved concrete "{artist} - {track}" becomes the
 first search phrase with the _ref_key dedup guard) — now lives here.
 Everything downstream composes the shared legacy stage helpers
 (_search_youtube, _filter_and_enrich, _rank_and_decide, _no_results_out);
-no stage body is copied. LegacyPipeline keeps a duplicate of the block only
-until the registry routes "from_source" here (the wiring lands separately).
+no stage body is copied: route() sends every from_source intent here since
+Stage 3a, and LegacyPipeline no longer carries this block.
 
 ANALOG CHAIN (new, the Stage 3 hybrid capability). Prod case: the query
 «Аналог песенки из Магасскао, когда на Алекса во сне падали шницели»

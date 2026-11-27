@@ -13,3 +13,10 @@ langfuse==4.18.0
 # neighbor web server; uvicorn runs the `python -m services.cache_api` entrypoint
 fastapi==0.162.0
 uvicorn==0.54.0
+# services/cache_api.py imports pydantic directly (BaseModel). It comes with
+# fastapi; declared here so the import does not hang on fastapi's own
+# dependency list. Lower bound = the version verified locally.
+pydantic>=2.14.2
+# Scope: this file is the whole dependency set of the bot image (Dockerfile)
+# and of msm-cache. The web image installs it together with
+# web/requirements.txt; CI installs it with requirements-dev.txt.

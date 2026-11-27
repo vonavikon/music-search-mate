@@ -4,9 +4,10 @@ Stage 0 of the staged pipeline refactor: search_candidates() in
 services/llm_search.py keeps its head (pre-search gate, history context,
 LLM#1 extract, LLM-less raw fallback, destructive-block check,
 clarify-early check) and delegates the post-extract tail to a pipeline
-resolved by intent. Every intent currently routes to LegacyPipeline, which
-holds the moved body verbatim; later stages give intents their own
-pipelines. Zero behavior change is the Stage 0 invariant.
+resolved by intent. Stage 0 routed every intent to LegacyPipeline; since
+then this_track, similar, mood, from_source and surprise got their own
+pipelines (see route() in services/pipelines/__init__.py), and LegacyPipeline
+serves only the None and unknown intents.
 """
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field

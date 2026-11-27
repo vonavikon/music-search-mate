@@ -11,8 +11,9 @@ Three prod defects (13-14.11, «F1 The Movie» search) and their guards:
 
 Conventions mirror tests/test_llm_search.py: BothubClient.chat_json mocked
 with side_effect (extract + rank dicts, already parsed), search_metadata
-mocked with patch, the conftest autouse fixtures keep yt-dlp/suggest/meta
-cache offline. Only this file's tests run hermetically.
+mocked with patch. Offline by the shared fixtures of tests/conftest.py:
+autouse _no_network for every socket, autouse for suggest and the meta
+cache, and no_ytdlp_network (this module's pytestmark) for the enrich step.
 """
 import pytest
 from unittest.mock import patch
@@ -24,6 +25,8 @@ from services.llm_search import (
     _is_trailer_or_studio,
     search_candidates,
 )
+
+pytestmark = pytest.mark.usefixtures("no_ytdlp_network")
 
 
 # ════ helpers ════

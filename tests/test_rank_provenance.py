@@ -47,13 +47,10 @@ from services.llm_search import (
 )
 
 
-@pytest.fixture(autouse=True)
-def _no_ytdlp_network():
-    """Enrich step offline (same as tests/test_variant_modifiers.py): the
-    top-5 enrich would be a real yt-dlp call; the stub returns None. The
-    canonical-override test re-patches it with its own side_effect."""
-    with patch("services.search._extract_info_no_dl", return_value=None):
-        yield
+# Enrich step offline: the shared conftest fixture no_ytdlp_network replaces
+# the yt-dlp entry point (extract_info -> None); _extract_info_no_dl itself
+# stays real.
+pytestmark = pytest.mark.usefixtures("no_ytdlp_network")
 
 
 # ════ helpers ════

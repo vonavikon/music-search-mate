@@ -938,7 +938,7 @@ async def _send_with_slow_mode(send_call, status, user_id):
 _GROUP_BOT_MENTION_RE = re.compile(r"@(?:music_search_mate_bot|music_search_dev_bot)\b")
 
 
-def _addressed_to_bot(update: Update, context) -> bool:
+def _addressed_to_bot(update: Update) -> bool:
     """True = the message is addressed to the bot (in groups); always True in DMs."""
     chat = update.effective_chat
     if chat is None or chat.type not in ("group", "supergroup"):
@@ -954,7 +954,7 @@ async def handle_unsupported(update: Update, context: ContextTypes.DEFAULT_TYPE)
     """Voice/photo/sticker/files — silence before, an honest reply now.
     Sits behind anti-flood — a flood of files no longer generates a flood of
     replies. In groups — only when addressed (@mention/reply to the bot)."""
-    if not _addressed_to_bot(update, context):
+    if not _addressed_to_bot(update):
         return
     user = update.effective_user
     if _flood_hit(context, user.id if user else 0):
@@ -999,7 +999,7 @@ async def _flood_warn(update, context, user_id) -> None:
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # In groups react only when addressed (@mention of / reply to the bot) —
     # the gate sits BEFORE anti-flood so group chatter doesn't eat the user's window.
-    if not _addressed_to_bot(update, context):
+    if not _addressed_to_bot(update):
         return
     user = update.effective_user
     if _flood_hit(context, user.id if user else 0):
@@ -1245,9 +1245,9 @@ async def _maybe_wtp(update, context, user, trigger: str, feature: str, usage_n:
     if not await should_show_survey(user.id):
         return
     await save_survey_shown(user.id, trigger, feature, usage_n)
-    # _WTP_MARKUP is already built at module level (:388); a separate import from
-    # llm_search was an ImportError-P0 (the name doesn't exist there) — it crashed
-    # _check_limits on the very first limit hit
+    # The markup is built here, from this module: an import of it from
+    # llm_search was an ImportError-P0 once (the name never existed there),
+    # and it crashed _check_limits on the very first limit hit.
     try:
         # Owner's wording: an honest frame instead of "помоги определиться"
         # (RU: "help me decide") - enthusiasm, no ads, growing load;
@@ -1778,6 +1778,11 @@ async def _handle_refine(update, context, comment, refine):
         if out is not None:
             await _finish_search(update, context, status, out, combined, user)
             return
+        # (2026-11-27, backlog 43) The pool path gave up (under three
+        # candidates left, a silent model, or the rerank gate: nothing usable)
+        # and the full search below runs under its own trace. Close the pool
+        # trace here, otherwise it stays open in Langfuse without a decision.
+        rtrace.finish(output={"decision": "pool-degraded"})
 
     out = await _do_search(update, context, status, combined, excluded_ids=excluded)
     if out is None:
@@ -2119,7 +2124,7 @@ async def _send_track(update, context, status, media, query_id, rank, candidates
                     return await context.bot.send_audio(
                         chat_id=update.effective_chat.id,
                         audio=cached["file_id"],
-                        caption=_caption(cached_meta, track, confidence, _sanitize_verdict(verdict)),
+                        caption=_caption(cached_meta, track),
                         parse_mode=ParseMode.HTML, reply_markup=kb,
                         performer=(cached_meta.artist or "")[:64],
                         title=(cached_meta.track or "")[:64],
@@ -2362,7 +2367,7 @@ async def _send_track(update, context, status, media, query_id, rank, candidates
         if meta and meta.bio:
             meta.bio = await _translate_bio(context, update.effective_user.id,
                                             meta.bio, meta.artist)
-        caption = _caption(meta, track, confidence, _sanitize_verdict(verdict))
+        caption = _caption(meta, track)
         try:
             with open(m4a_path, "rb") as f:
                 _meta_title = (meta.track if meta else None) or pretty_title(track.title)
@@ -2802,7 +2807,7 @@ async def _translate_bio(context, user_id: int, bio: str, artist: str = "") -> s
     return bio
 
 
-def _caption(meta, track, confidence, verdict=""):
+def _caption(meta, track):
     # Telegram hard-cuts captions > 1024 chars — send_audio fails wholesale
     # (review 2026-09-03). Hence: per-field limits at build time + a safety
     # drop of secondary lines, and only in a pathological case a plain-text cut.
@@ -2865,7 +2870,7 @@ def _esc(s):
     return escape(str(s))
 
 
-def _refine_prompt(reply_text: str, lang: str = "ru") -> InlineKeyboardMarkup:
+def _refine_prompt(lang: str = "ru") -> InlineKeyboardMarkup:
     """Keyboard with a cancel button for the force-reply message in refine mode."""
     return InlineKeyboardMarkup([[InlineKeyboardButton(_kbt(lang, "cancel"), callback_data="rfx")]])
 
@@ -3159,7 +3164,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         try:
             await q.edit_message_text(
                 "Окей, что добавить или поменять? Жанр, настроение, темп, слова, мелодия.",
-                reply_markup=_refine_prompt("", lang=await _lang_of(update.effective_user.id)),
+                reply_markup=_refine_prompt(lang=await _lang_of(update.effective_user.id)),
             )
         except Exception:
             pass
@@ -3200,7 +3205,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 "Что не так с треком? Например:\n"
                 "• другой артист\n• быстрее или медленнее\n"
                 "• оригинал, а не кавер\n• без вокала / инструментал",
-                reply_markup=_refine_prompt("", lang=await _lang_of(update.effective_user.id)),
+                reply_markup=_refine_prompt(lang=await _lang_of(update.effective_user.id)),
             )
         except Exception:
             pass
@@ -3516,9 +3521,10 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             # registered (the button press), NOT in the restart path below
             # (its desc carries the "Не то:" tail; the helper won't match such
             # keys and returns False — fine). desc is the search's own text
-            # from the saved query state. The helper ships separately in
-            # services/llm_search — import lazily; ImportError is skipped
-            # silently. The valve must never break the miss chain: any error
+            # from the saved query state. The helper lives in
+            # services/llm_search (same tree since 18.11.2026); the import is
+            # lazy by convention. The valve must never break the miss chain:
+            # any error, a missing helper after a partial deploy included,
             # degrades to a warning.
             if action != "h":
                 _mv_desc = (store.get("desc") or "") if store else ""
@@ -3530,8 +3536,6 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                         if _mv_ok:
                             log.info("extract verdict invalidated (miss valve): %s",
                                      _mv_ok)
-                    except ImportError:
-                        pass  # helper not merged yet — no valve until it lands
                     except Exception:
                         log.warning("miss valve failed q=%s", query_id,
                                     exc_info=True)

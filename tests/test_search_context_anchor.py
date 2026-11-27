@@ -29,12 +29,10 @@ import pytest
 from services.llm_search import _format_for_rank, search_candidates
 
 
-@pytest.fixture(autouse=True)
-def _no_ytdlp_network():
-    """Enrich step offline (same isolation as test_llm_search.py): the fake
-    candidates need no yt-dlp metadata pass."""
-    with patch("services.search._extract_info_no_dl", return_value=None):
-        yield
+# Enrich step offline: the shared conftest fixture no_ytdlp_network replaces
+# the yt-dlp entry point (extract_info -> None); _extract_info_no_dl itself
+# stays real.
+pytestmark = pytest.mark.usefixtures("no_ytdlp_network")
 
 
 # ════ helpers ════

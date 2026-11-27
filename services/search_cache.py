@@ -62,7 +62,12 @@ log = logging.getLogger(__name__)
 # candidates) and the pick that follows the LLM's own candidate (the
 # reference ban and the live demotion no longer re-point best_index by list
 # position) - an answer stored before them may carry a lost pick.
-SCHEMA_VERSION = 3
+# (2026-11-27, wave 44) v4: the typo rescue (a misspelled artist + title now
+# answers with the real song as this_track instead of invented «similar»
+# songs), the one-word «artist or song» choice (the ranker decides instead
+# of the artist-only scope), the rerank near-zero gate and the malformed
+# rank-id repair - answers stored under v3 replay the old reading.
+SCHEMA_VERSION = 4
 _KEY_PREFIX = f"v{SCHEMA_VERSION}:"
 
 DEFAULT_TTL_DAYS = 30.0

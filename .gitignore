@@ -27,5 +27,24 @@ tmp/
 .env.dev
 .env.langfuse-dev
 
+# env-файлы с секретами на любом уровне: любое .env.* (.env.prod, .env.bak-*),
+# любой *.env (web.env, monitoring/grafana.env). Шаблоны без секретов остаются в git
+.env.*
+!.env.example
+*.env
+!web.env.example
+
+# SQLite-сопровождение и логи рантайма вне logs/
+*.db-wal
+*.db-shm
+*.sqlite
+*.log
+# срезы журналов приёмки коммитятся, как и до правила *.log
+!acceptance/**/*.log
+
+# локальные ассистенты (как .zcode/ выше)
+.claude/
+.mimosa/
+
 # web: рантайм-кеш обложек (прогревается на сервере)
 web/static/artcache/

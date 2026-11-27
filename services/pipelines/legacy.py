@@ -1,9 +1,10 @@
 """Legacy pipeline: the post-extract body of search_candidates(), moved
 verbatim (Stage 0 of the pipeline refactor).
 
-Stages 1-2a carve out per-intent pipelines: this_track routes to
-ThisTrackPipeline, similar to SimilarPipeline. LegacyPipeline keeps serving
-from_source, None and unknown intents, and hosts the shared stage helpers
+Stages 1-3 carve out per-intent pipelines: this_track routes to
+ThisTrackPipeline, similar to SimilarPipeline, mood, from_source and surprise
+to their own. LegacyPipeline now serves only the None and unknown intents, and
+hosts the shared stage helpers
 below (_fields_from_extract, _search_youtube, _filter_and_enrich,
 _rank_and_decide, _no_results_out) that every per-intent pipeline composes
 without copying the body. Zero behavior change for the intents served here:
@@ -658,17 +659,11 @@ class LegacyPipeline(SearchPipeline):
     name = "legacy"
 
     async def run(self, ctx: PipelineContext) -> "SearchOut | None":
-        """Execute the search tail: query expansion (a no-op for the intents
-        served here, kept as safety), YouTube search, filter, enrich, LLM#2
-        rank, scoring, SearchOut assembly."""
-        # Lazy per-call imports: services.llm_search imports this package at
-        # module level, so a top-level import would be circular; resolving
-        # the names on every call also honors test monkeypatching of the
-        # services.llm_search namespace.
-        from services.llm_search import (
-            _expand_queries,
-        )
-
+        """Execute the search tail: YouTube search, filter, enrich, LLM#2 rank,
+        scoring, SearchOut assembly. The recall expansion (_expand_queries)
+        only ever changed the queries of intent this_track, which routes to
+        ThisTrackPipeline since Stage 1; for None and unknown intents it
+        returned the list unchanged, so the call is gone (27.11.2026)."""
         # Local aliases keep the moved body below textually identical to the
         # original orchestrator code (plain local names, not ctx attributes).
         trace = ctx.trace
@@ -676,7 +671,6 @@ class LegacyPipeline(SearchPipeline):
         t_start = ctx.t_start
 
         f = _fields_from_extract(ctx.extract)
-        intent, target = f.intent, f.target
         queries = f.queries
 
         # --- reference resolve for similar + the getSimilar-neighbors query
@@ -686,9 +680,6 @@ class LegacyPipeline(SearchPipeline):
         # to FromSourcePipeline in Stage 3a. For the intents still served
         # here (None, unknown) both were always no-ops. ---
         ref_resolved = {"artist": "", "track": "", "source": "llm", "neighbors": []}
-
-        # Recall expansion for this_track with an exact target — before the YouTube call.
-        queries = _expand_queries(queries, intent, target)
 
         # step 3: youtube
         raw = await _search_youtube(queries, on_progress=ctx.on_progress, trace=trace)

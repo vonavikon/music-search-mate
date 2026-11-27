@@ -19,6 +19,10 @@ from services.llm_search import (
     search_candidates,
 )
 
+# Шаг enrich идёт по настоящему коду до точки входа yt-dlp: молчаливый
+# YoutubeDL (общая фикстура conftest), extract_info -> None.
+pytestmark = pytest.mark.usefixtures("no_ytdlp_network")
+
 _ID = "trU-S53fK04"
 
 

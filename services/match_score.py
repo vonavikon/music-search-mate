@@ -59,11 +59,10 @@ def should_auto_download(intent: str, match_score: float, want_variant: str = ""
     answer is False regardless of the score: the ORIGINAL must not download
     silently — the user picks the wanted variant from the top-3 preview.
     title/channel describe that best candidate. Detection is the
-    services.llm_search contract (VARIANT_WORDS + is_variant_upload, a parallel
-    workstream): while that helper has not landed there, _variant_upload
-    returns None and the decision keeps the previous behavior. The handler does
-    not pass want_variant yet (backward compatible; the reviewer wires the call
-    once both sides land)."""
+    services.llm_search contract (VARIANT_WORDS + is_variant_upload): if the
+    helper is unavailable (a partial deploy) or raises, _variant_upload returns
+    None and the decision keeps the previous behavior. The handler passes
+    want_variant (bot/handler.py, _finish_search)."""
     if (want_variant or "").strip():
         variant = _variant_upload(title, channel)
         if variant is False:
@@ -76,9 +75,9 @@ def should_auto_download(intent: str, match_score: float, want_variant: str = ""
 
 def _variant_upload(title: str, channel: str) -> bool | None:
     """(2026-11-16) Variant-upload detection delegated to
-    services.llm_search.is_variant_upload(title, channel) — True for a variant
+    services.llm_search.is_variant_upload(title, channel): True for a variant
     upload, False for the original, None when detection is UNAVAILABLE (the
-    helper has not landed in llm_search yet, or it raised). Callers treat None
+    helper is missing after a partial deploy, or it raised). Callers treat None
     as "keep the previous behavior", NOT as "not a variant": a missing
     dependency must not silently flip auto-downloads off. Lazy import inside
     the function: match_score deliberately never imports llm_search at module

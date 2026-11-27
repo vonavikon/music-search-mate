@@ -80,6 +80,18 @@ FUZZY_SHORTCUT_MIN = 0.80
 _SUGGEST_SIM_MIN = 0.60
 _SUGGEST_EXTRA_N = 2
 
+# (2026-11-27, «valentino») Неоднозначный режим (одно слово это и исполнитель,
+# и название чужой песни) включается только для исполнителя, который НЕ
+# всемирно известен. Набрав «rush», «kiss» или «genesis», человек ищет группу,
+# а чужая песня с таким названием («Ayra Starr - Rush») просто стоит вверху
+# пула по просмотрам: такие ложные срабатывания перечислило ревью 27.11.
+# Мера известности: слушатели Last.fm (artist.getInfo, stats.listeners).
+# Замеры Last.fm 27.11: Valentino 110642; Rush 1886297; Genesis 2119568;
+# Kiss 3366182; Ghost 1744446; Poison 1250957; Future 3406631; Leningrad
+# 97567; Valentino Khan 251028; 24kGoldn 1279567. Порог 500000 делит их с
+# запасом: ниже Valentino, Leningrad и Valentino Khan, выше остальные семь.
+_AMBIGUOUS_FAME_LISTENERS = 500_000
+
 # Superlative / discography-fact markers (RU+EN) that turn an artist-only
 # this_track query into a fact question for sonar. Compiled once; extended
 # with the obvious declension/translation variants of the same idea. The
@@ -148,7 +160,8 @@ class ThisTrackPipeline(SearchPipeline):
         # Lazy per-call imports: services.llm_search imports this package at
         # module level (cycle), and per-call resolution honors test
         # monkeypatching of the services.llm_search namespace.
-        from services.llm_search import _expand_queries, _ref_key, _sonar_ground
+        from services.llm_search import _expand_queries, _ref_key, _same_named_song, _sonar_ground
+        from services.pipelines import _normalize_intent
 
         f = _fields_from_extract(ctx.extract)
         queries = f.queries
@@ -215,6 +228,13 @@ class ThisTrackPipeline(SearchPipeline):
         # Recall expansion with the (possibly now concrete) target — before the YouTube call.
         queries = _expand_queries(queries, f.intent, target)
 
+        # (2026-11-27, живая приёмка «valentino») Само слово всегда ищется:
+        # LLM#1 не всегда кладёт голое слово в запросы (два раза из пяти 27.11),
+        # и песня «24kGoldn - Valentino» не попадала в пул. Условия те же, при
+        # которых возможен неоднозначный режим (см. ниже), поэтому решение
+        # теперь принимается по пулу, где песня точно есть.
+        queries = self._word_first(queries, ctx.description or "", target)
+
         # steps 3-4.5: the shared discovery/filter stages.
         raw = await _search_youtube(queries, on_progress=ctx.on_progress, trace=ctx.trace)
         t_search = time.perf_counter() - ctx.t_start
@@ -224,6 +244,41 @@ class ThisTrackPipeline(SearchPipeline):
             raw, ctx.excluded_ids, ctx.excluded_artists,
             metadata_svc=ctx.metadata_svc, on_progress=ctx.on_progress, trace=ctx.trace)
         t_filter = time.perf_counter() - ctx.t_start
+
+        # (2026-11-27, «valentino») Одно слово это и исполнитель, и название
+        # чужой песни. Без track в target это режим «только песни
+        # исполнителя», и модель обнуляла нужную песню (на проде 26.11 песню
+        # 24kGoldn с таким названием). Область исполнителя снимается, выбор
+        # отдаётся модели: ранжирование получает signals без scope_artist и с
+        # ambiguous_word. Решение владельца, вариант А.
+        # Режим включается только для исполнителя, который НЕ всемирно известен
+        # (_AMBIGUOUS_FAME_LISTENERS): для «rush» или «kiss» человек ищет
+        # группу, и остаётся прежнее поведение. Числа слушателей может не
+        # быть (нет службы метаданных, промах, сбой): тогда тоже прежнее
+        # поведение.
+        if (_normalize_intent(f.intent) == "this_track"
+                and not (target.get("track") or "").strip()):
+            ambiguous = _same_named_song(
+                ctx.description or "", (target.get("artist") or "").strip(), filtered)
+            if ambiguous is not None:
+                listeners = await self._artist_listeners(ctx, ambiguous["artist"])
+                if listeners is None:
+                    _log.info("ambiguous word: %r is both artist and song (%s), "
+                              "listeners unknown -> artist scope kept",
+                              ambiguous["word"], ambiguous["song"])
+                elif listeners >= _AMBIGUOUS_FAME_LISTENERS:
+                    _log.info("ambiguous word: %r is a well-known artist (%d listeners), "
+                              "artist scope kept", ambiguous["word"], listeners)
+                else:
+                    signals = dict(f.signals)
+                    signals.pop("scope_artist", None)
+                    signals["ambiguous_word"] = ambiguous
+                    f = f._replace(signals=signals)
+                    _log.info("ambiguous word: %r is both artist and song (%s) -> ranker chooses",
+                              ambiguous["word"], ambiguous["song"])
+                    if ctx.trace:
+                        # метка пути рядом с меткой интента, как у shortcut
+                        ctx.trace.tag(["ambiguous-word"])
 
         # --- confident-match shortcut: right before the LLM#2 rank call ---
         shortcut = self._confident_match(filtered, target)
@@ -261,6 +316,61 @@ class ThisTrackPipeline(SearchPipeline):
         ref_resolved = {"artist": "", "track": "", "source": "llm", "neighbors": []}
         return await _rank_and_decide(ctx, f, queries, filtered, enriched, ref_resolved,
                                       len(raw), t_search, t_filter)
+
+    @staticmethod
+    def _word_first(queries: list[str], description: str, target: dict) -> list[str]:
+        """(2026-11-27, live acceptance of «valentino») The query word itself
+        goes first when the search may turn ambiguous: the query is exactly
+        one word, the word IS the target artist (by key), the target has no
+        track, and none of the queries is that word (any spelling, by key).
+        LLM#1 does not always put the bare word into its queries (two of five
+        live runs), and the song «24kGoldn - Valentino» then stayed out of
+        the pool. Returns the unchanged list in every other case.
+
+        What the insertion costs (O4 of the review): the list is trimmed to
+        _MAX_QUERIES, but that is not what matters. search_metadata
+        dispatches the queries through a sliding window of three and starts
+        no new ones once the pool of 48 unique results is full (twenty
+        results a query): the guaranteed slots are the first three. The word
+        takes one of them, and LLM#1's third query moves to the fourth
+        place, which is started only after an earlier query has answered
+        and may be cut by the early exit. It is the third query that gives
+        way, not a «broad tail»."""
+        # Lazy imports honor per-call patching of the services namespaces.
+        from services import fuzzy
+        from services.llm_search import _MAX_QUERIES, _ref_key
+        words = fuzzy.normalize(description or "").split()
+        artist = (target.get("artist") or "").strip()
+        if (len(words) != 1 or not artist
+                or _ref_key(artist).split() != words
+                or (target.get("track") or "").strip()):
+            return queries
+        word = words[0]
+        if any(_ref_key(q or "").split() == [word] for q in queries):
+            return queries
+        _log.info("ambiguous word: %r is missing from the queries -> put first", word)
+        return ([word] + list(queries))[:_MAX_QUERIES]
+
+    @staticmethod
+    async def _artist_listeners(ctx: PipelineContext, artist: str) -> int | None:
+        """(2026-11-27, «valentino») Last.fm listeners of the scope artist,
+        the fame measure of the ambiguous mode. None means «not known»: no
+        metadata service (the previous behavior), a miss, zero, or any
+        failure of the auxiliary layer, which must never break the search."""
+        svc = ctx.metadata_svc
+        if svc is None:
+            return None
+        try:
+            listeners = await svc.artist_listeners(artist)
+        except Exception:  # noqa: BLE001 - auxiliary layer, fail-soft
+            _log.debug("artist listeners unavailable for %r", artist, exc_info=True)
+            return None
+        # (2026-11-27, О5) Ноль (и любое не число) значат «не знаем»: у
+        # артиста без слушателей известность не измерена, включать на таком
+        # числе неоднозначный режим нельзя.
+        if type(listeners) is int and listeners > 0:
+            return listeners
+        return None
 
     async def _suggest_widen(self, queries: list[str], target: dict) -> list[str]:
         """Widen the search pool with canonical spellings from YouTube's

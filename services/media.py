@@ -38,8 +38,8 @@ if not Path(_YTDLP_BIN).is_file():
 
 # Video quality: the handler's quality picker always passes the user's explicit
 # height (240-1440); this default only backs a malformed callback payload.
-# Belongs in config.py as VIDEO_DEFAULT_QUALITY (default "360") once config.py
-# is in scope for this change — module constant for now.
+# Kept as a module constant rather than a config field: it is a safety
+# net for a malformed callback, not a user-facing setting.
 _DEFAULT_VIDEO_QUALITY = "360"
 
 # Heights with the compact height-capped selectors (the picker's 240-480

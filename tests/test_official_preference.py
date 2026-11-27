@@ -61,13 +61,10 @@ from services.llm_search import (
 )
 
 
-@pytest.fixture(autouse=True)
-def _no_ytdlp_network():
-    """Same guard as tests/test_similar_pipeline.py: the enrich step must
-    not touch the network (the candidates here are fake, so nothing is
-    enriched and canonical_artist stays empty unless a test simulates it)."""
-    with patch("services.search._extract_info_no_dl", return_value=None):
-        yield
+# Enrich step offline: the shared conftest fixture no_ytdlp_network replaces
+# the yt-dlp entry point (extract_info -> None); _extract_info_no_dl itself
+# stays real.
+pytestmark = pytest.mark.usefixtures("no_ytdlp_network")
 
 
 # ════ the live pair ════

@@ -273,3 +273,27 @@ async def test_sc_fallback_when_yt_thin(monkeypatch):
     assert len(yt) == 3                          # dedup by title+channel: 1 per query
     assert len(sc) == 3                          # SC-only entries without a YouTube duplicate
     assert all(r.get("url", "").startswith("https://soundcloud.com/") for r in sc)
+
+
+@pytest.mark.asyncio
+async def test_no_soundcloud_when_the_caller_opts_out(monkeypatch):
+    """(2026-11-27) allow_soundcloud=False: the same thin YouTube pool, and
+    the shortfall phase stays off. The typo-rescue probe asks YouTube alone:
+    a short pool is its normal case, not a reason to wake SoundCloud."""
+    from services import search as S
+    calls = {"sc": 0}
+
+    def fake_yt(q, per_query):
+        return [{"video_id": f"yt-{q}", "title": f"Only One {q}", "channel": f"C {q}",
+                 "duration": 200, "views": 100}]
+
+    def fake_sc(q, per_query):
+        calls["sc"] += 1
+        return []
+
+    monkeypatch.setattr(S, "_extract_one", fake_yt)
+    monkeypatch.setattr(S, "_extract_one_sc", fake_sc)
+    out = await S.search_metadata(["q1", "q2", "q3"], per_query=5,
+                                  allow_soundcloud=False)
+    assert len(out) == 3 and all(r.get("source") == "youtube" for r in out)
+    assert calls["sc"] == 0

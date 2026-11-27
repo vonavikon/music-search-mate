@@ -33,12 +33,10 @@ from services.pipelines.surprise import SurprisePipeline
 from types import SimpleNamespace
 
 
-@pytest.fixture(autouse=True)
-def _no_ytdlp_network():
-    """Same guard as test_surprise_pipeline.py: the enrich step must not touch
-    the network (candidates here are fake)."""
-    with patch("services.search._extract_info_no_dl", return_value=None):
-        yield
+# Enrich step offline: the shared conftest fixture no_ytdlp_network replaces
+# the yt-dlp entry point (extract_info -> None); _extract_info_no_dl itself
+# stays real.
+pytestmark = pytest.mark.usefixtures("no_ytdlp_network")
 
 
 def _fake_bothub():
