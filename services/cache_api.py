@@ -3,16 +3,18 @@
 Architecture (2026-11-14): the bot keeps writing data/meta-cache.db
 directly through its services/meta_cache.py singleton; msm-cache opens
 THE SAME file as a SECOND process so the website on the neighbor server
-(RTT ~0.6 ms) reads and writes the same entities. services.meta_cache is
-deliberately NOT imported (its singleton binds the bot DATA_DIR): this
+(RTT ~0.6 ms) reads and writes the same entities. The services.meta_cache
+SINGLETON is deliberately never used here (it binds the bot DATA_DIR): this
 module owns its own aiosqlite connection and re-creates the same tables
 with CREATE TABLE IF NOT EXISTS - the DDL below is copied verbatim from
 services/meta_cache.py so a DB first opened by this service is exactly
-what the bot expects (and vice versa).
+what the bot expects (and vice versa). Only its pure module-level helpers
+are imported from it (normalize_key, _album_key, _env_float): importing
+the module creates no singleton - it is built lazily in _get().
 
 Two-writer discipline with the bot: WAL journal mode + busy_timeout on
-both sides, and EVERY service write (put, hit-refresh, invalidate, TTL
-delete) runs inside BEGIN IMMEDIATE. Hit semantics are copied from
+both sides, and EVERY service write (put, hit-refresh, TTL delete) runs
+inside BEGIN IMMEDIATE. Hit semantics are copied from
 meta_cache gets: a hit bumps hits (where the table has the column) and
 refreshes last_seen (sliding TTL); a put never resets created_ts/hits.
 
@@ -43,16 +45,19 @@ import hmac
 import json
 import logging
 import os
-import re
 import sqlite3
 import time
-import unicodedata
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 import aiosqlite
 from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Query, Response
 from pydantic import BaseModel
+
+# The one thing taken from the bot's cache module: its pure key helpers
+# (same file, same keys - an art key that differs would leave artworks
+# written by the bot unresolvable through this service) and the env reader.
+from services.meta_cache import _album_key, _env_float, normalize_key
 
 log = logging.getLogger(__name__)
 
@@ -72,29 +77,6 @@ _MAX_VALUE_BYTES = 65536
 _MAX_TEXT_CHARS = 20000
 # put_track never persists these volatile keys of a live pipeline result.
 _TRACK_STRIP_KEYS = ("video_id", "took_ms", "remaining", "cache")
-
-_WS_RE = re.compile(r"\s+")
-
-
-def normalize_key(s: str) -> str:
-    """Artist/track key: NFKC -> casefold -> collapse whitespace -> strip.
-
-    Copied verbatim from services/meta_cache.py (same file, same keys):
-    NFKC unifies unicode forms (fullwidth "Ｍｅｔａｌｌｉｃａ", diacritic
-    compositions), casefold is more aggressive than lower (German ss),
-    whitespace collapse glues superficial spelling variants.
-    """
-    norm = unicodedata.normalize("NFKC", s or "").casefold()
-    return _WS_RE.sub(" ", norm).strip()
-
-
-def _album_key(album: str | None) -> str:
-    """Album component of an art_index key; None/empty collapses to '-'.
-
-    Copied from services/meta_cache.py - art keys must match or artworks
-    written by the bot never resolve through this service.
-    """
-    return normalize_key(album) or "-"
 
 
 # DDL copied verbatim from services/meta_cache.py (so the tables are
@@ -151,19 +133,6 @@ CREATE INDEX IF NOT EXISTS idx_meta_fact_seen ON meta_fact(last_seen);
 CREATE INDEX IF NOT EXISTS idx_art_index_seen ON art_index(last_seen);
 CREATE INDEX IF NOT EXISTS idx_meta_lyrics_seen ON meta_lyrics(last_seen);
 """
-
-
-def _env_float(name: str, default: float) -> float:
-    """Env parameter as float; empty/garbage means default (never breaks start)."""
-    raw = os.getenv(name)
-    if raw is None or not str(raw).strip():
-        return default
-    try:
-        return float(raw)
-    except ValueError:
-        log.warning("%s=%r is not a number, using default %s", name, raw, default)
-        return default
-
 
 # ---------- op counters ----------
 # Counters only - never a payload, key or token in the logs (repo PII pattern).
@@ -540,89 +509,7 @@ class CacheStore:
                 if fpath.is_file():
                     fpath.unlink()
 
-    # ---------- invalidate / health ----------
-
-    async def invalidate(self, kind: str, video_id: str | None,
-                         artist: str | None, track: str | None,
-                         lang: str | None, album: str | None) -> int:
-        """DELETE rows by key - the reset path NEITHER product had: a
-        poisoned row was visible to both the bot and the website with no
-        way out (2026-11-14). Returns the number of deleted rows; raises
-        ValueError on a bad kind/keys. For bio/fact an omitted lang
-        means EVERY lang of the key; for art an omitted album means
-        every album (files on disk removed with their rows)."""
-        kind = (kind or "").strip().lower()
-        async with self._op_lock:
-            db = await self._db()
-            if kind == "track":
-                if not video_id:
-                    raise ValueError("kind=track requires video_id")
-                async with self._txn(db):
-                    cur = await db.execute(
-                        "DELETE FROM meta_track WHERE video_id=?", (video_id,))
-                    return max(0, cur.rowcount or 0)
-            if kind == "bio":
-                key = normalize_key(artist or "")
-                if not key:
-                    raise ValueError("kind=bio requires artist")
-                lang_v = (lang or "").strip().lower()
-                async with self._txn(db):
-                    if lang_v:
-                        cur = await db.execute(
-                            "DELETE FROM meta_artist WHERE artist_key=? "
-                            "AND lang=?", (key, lang_v))
-                    else:
-                        cur = await db.execute(
-                            "DELETE FROM meta_artist WHERE artist_key=?",
-                            (key,))
-                    return max(0, cur.rowcount or 0)
-            if kind == "fact":
-                key, tkey = normalize_key(artist or ""), normalize_key(track or "")
-                if not key or not tkey:
-                    raise ValueError("kind=fact requires artist and track")
-                lang_v = (lang or "").strip().lower()
-                async with self._txn(db):
-                    if lang_v:
-                        cur = await db.execute(
-                            "DELETE FROM meta_fact WHERE artist_key=? AND "
-                            "track_key=? AND lang=?", (key, tkey, lang_v))
-                    else:
-                        cur = await db.execute(
-                            "DELETE FROM meta_fact WHERE artist_key=? AND "
-                            "track_key=?", (key, tkey))
-                    return max(0, cur.rowcount or 0)
-            if kind == "lyrics":
-                key, tkey = normalize_key(artist or ""), normalize_key(track or "")
-                if not key or not tkey:
-                    raise ValueError("kind=lyrics requires artist and track")
-                async with self._txn(db):
-                    cur = await db.execute(
-                        "DELETE FROM meta_lyrics WHERE artist_key=? AND "
-                        "track_key=?", (key, tkey))
-                    return max(0, cur.rowcount or 0)
-            if kind == "art":
-                key = normalize_key(artist or "")
-                if not key:
-                    raise ValueError("kind=art requires artist")
-                album_k = _album_key(album) if album is not None else None
-                async with self._txn(db):
-                    if album_k is not None:
-                        cond, params = "artist_key=? AND album_key=?", (key, album_k)
-                    else:
-                        cond, params = "artist_key=?", (key,)
-                    async with db.execute(
-                            f"SELECT file FROM art_index WHERE {cond}",
-                            params) as cur:
-                        files = [r[0] for r in await cur.fetchall()]
-                    await db.execute(f"DELETE FROM art_index WHERE {cond}",
-                                     params)
-                    for fname in files:
-                        with contextlib.suppress(OSError):
-                            fpath = self.art_dir / fname
-                            if fpath.is_file():
-                                fpath.unlink()
-                    return len(files)
-        raise ValueError(f"unknown invalidate kind: {kind!r}")
+    # ---------- health ----------
 
     async def health(self) -> bool:
         """Cheapest possible probe: one SELECT through the shared conn."""
@@ -651,15 +538,6 @@ class FactPutIn(BaseModel):
 
 class LyricsPutIn(BaseModel):
     data: dict
-
-
-class InvalidateIn(BaseModel):
-    kind: str
-    video_id: str | None = None
-    artist: str | None = None
-    track: str | None = None
-    lang: str | None = None
-    album: str | None = None
 
 
 # ---------- validation helpers ----------
@@ -861,19 +739,6 @@ def create_app(token: str | None = None, db_path: str | Path | None = None,
         data, _fname = found
         _count("art.get", "hit")
         return Response(content=data, media_type="image/jpeg")
-
-    @api.post("/invalidate")
-    async def invalidate(body: InvalidateIn) -> dict:
-        try:
-            deleted = await store.invalidate(
-                body.kind, body.video_id, body.artist, body.track,
-                body.lang, body.album)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc))
-        except sqlite3.Error:
-            raise _db_error("invalidate." + (body.kind or "?"))
-        _count("invalidate." + (body.kind or "?").lower(), f"deleted={deleted}")
-        return {"deleted": deleted}
 
     app.include_router(api)
 

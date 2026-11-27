@@ -50,7 +50,6 @@ def test_three_lists_match():
 def test_no_test_docs_or_acceptance_files_ship():
     shipped = _shipped()
     assert not {p.split("/", 1)[0] for p in shipped} & {"tests", "backups", ".github", "docs", "acceptance"}
-    assert not any(p.endswith("test_smoke.py") for p in shipped)
 
 
 def test_runtime_files_ship():

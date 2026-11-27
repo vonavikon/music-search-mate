@@ -1,6 +1,6 @@
 """Configuration from env. Paths to data/temp/logs."""
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 from dotenv import load_dotenv  # noqa: F401  (loads .env into os.environ)
@@ -43,7 +43,6 @@ class Config:
     langfuse_environment: str  # production/development: keeps test traces out of prod dashboards
     # local Bot API (files up to 2 GB instead of 50 MB)
     tg_api_id: int
-    tg_api_hash: str
     local_bot_api_url: str
     allowed_user_ids: tuple  # (int, ...); empty = no restrictions (personal bot: must be set)
     bot_owner_id: int  # owner-only commands (/stats); 0 = unset (the allowlist gate stays the only check)
@@ -60,11 +59,6 @@ class Config:
     # (without the filter any URL = a request from the container to anywhere)
     url_allowed_hosts: tuple
     data_retention_days: int         # retention for queries/feedback (personal data)
-    # Per-pipeline LLM models (bake-off 2026-11-04: swaps must be config-only).
-    # Maps the five canonical pipeline intents to model names; the global
-    # llm_model is the default for missing keys. Empty = every pipeline runs
-    # on the global model (zero behavior change).
-    llm_model_pipelines: dict = field(default_factory=dict)
 
 
 def _parse_ids(raw: str) -> tuple:
@@ -116,9 +110,6 @@ def load_config() -> Config:
         bothub_api_key=os.environ["BOTHUB_API_KEY"],
         bothub_base=os.getenv("BOTHUB_BASE", "https://openai.bothub.chat/v1"),
         llm_model=llm_model,
-        # Per-pipeline overrides; missing keys are the global model above.
-        llm_model_pipelines=parse_pipeline_models(
-            os.getenv("LLM_MODEL_PIPELINES", ""), llm_model),
         llm_model_sonar=os.getenv("LLM_MODEL_SONAR", "sonar"),
         max_concurrent_downloads=int(os.getenv("MAX_CONCURRENT_DOWNLOADS", "2")),
         temp_ttl_minutes=int(os.getenv("TEMP_TTL_MINUTES", "30")),
@@ -131,7 +122,6 @@ def load_config() -> Config:
         langfuse_environment=os.getenv("LANGFUSE_ENVIRONMENT", "development"),
         # or 0: an empty TG_API_ID= (from .env.example) would otherwise raise ValueError at startup
         tg_api_id=int(os.getenv("TG_API_ID") or 0),
-        tg_api_hash=os.getenv("TG_API_HASH", ""),
         local_bot_api_url=os.getenv("LOCAL_BOT_API_URL", ""),
         allowed_user_ids=_parse_ids(os.getenv("ALLOWED_USER_IDS", "")),
         # or 0: an empty BOT_OWNER_ID= would otherwise raise ValueError at startup

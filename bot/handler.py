@@ -11,7 +11,7 @@ Flow (updated per review 27c):
   callback:
     fb:h/m (miss accumulates rejected_ids + the next candidate),
     sim: similar (pool cache or a new search), rn/rf/rfx: refinement,
-    dlv: video from a track, dl:aud/vid/q: download by link (vid -> the quality
+    dl:aud/vid/q: download by link (vid -> the quality
     picker 240-1440, q: the picked height),
     fact: a track fact (sonar on demand, 30d cache, caps)
 """
@@ -229,8 +229,6 @@ _T = {
                      "en": "That was the last one. Tell me what's wrong."},
     "search_cold": {"ru": "Тот поиск уже остыл. Напиши, что искать.",
                     "en": "That search has gone cold. Tell me what to look for."},
-    "stale_state": {"ru": "Прошлый поиск уже не актуален.",
-                    "en": "The previous search is no longer relevant."},
     "empty_feedback": {"ru": "Пусто. Опиши словами, что не так, или дай новый запрос.",
                        "en": "Empty. Tell me in words what's wrong, or send a new request."},
     "link_read_fail": {"ru": "Не удалось прочитать ссылку. Если это поддерживаемая платформа, попробуй позже.",
@@ -261,8 +259,6 @@ _T = {
                     "en": "I only understand text. Describe the track in words or send a link."},
     "link_stale": {"ru": "Ссылка устарела. Пришли заново.",
                    "en": "The link has expired. Send it again."},
-    "video_yt_only": {"ru": "Видео доступно только для YouTube-ссылок.",
-                      "en": "Video is only available for YouTube links."},
     "video_busy": {"ru": "Видео уже качается — дождись, оно придёт.",
                    "en": "A video is already downloading, wait for it to arrive."},
     "video_cap": {"ru": "Видео на сегодня закончились. Аудио и поиск работают как обычно.",
@@ -462,7 +458,7 @@ def _reply_keyboard(query_id: int, rank: int, keyboard: str, vid: str = "",
         ],
     ]
     # Owner request: the 🎬 Video button was removed from search cards —
-    # video is link-only now. The dlv handler stays for old buttons.
+    # video is link-only now.
     if fact_btn:
         rows.append([fact_btn])
     return InlineKeyboardMarkup(rows)
@@ -485,7 +481,7 @@ def _video_quality_label(quality: str) -> str:
 
 
 def _video_quality_picker(vid: str) -> InlineKeyboardMarkup:
-    """The quality picker for a video link / the dlv button: the full ladder
+    """The quality picker for a video link: the full ladder
     240-1440, two buttons per row, ascending (the layout the old picker used,
     extended with the 240/360 row). Callbacks stay dl:q:{q}:{vid} — the same
     contract the old messages already carry."""
@@ -1721,7 +1717,7 @@ async def _try_sim_from_pool(update, context, user, status, media,
     log.info("sim cache hit: ref=%r -> next from pool %r (shown=%d)",
              artist, nxt.title[:40], len(shown))
     # rank must be nxt's index in store["candidates"] — with rank=0
-    # the fb/sim/dlv buttons addressed candidates[0] (a different track)
+    # the fb/sim buttons addressed candidates[0] (a different track)
     try:
         nxt_rank = store["candidates"].index(nxt)
     except ValueError:
@@ -3212,33 +3208,6 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     # top-3 choice
-    # the 🎬 Video button on a delivered track -> quality picker
-    if kind == "dlv":
-        nums = _ints(1, 2)
-        if nums is None:
-            return
-        query_id, rank = nums
-        store = await _load_state(context, query_id)
-        cands = store["candidates"] if store else []
-        if not store or rank < 0 or rank >= len(cands):
-            await q.message.reply_text(await _t(update.effective_user.id, "stale_state"))
-            return
-        track = cands[rank]
-        vid = track.video_id
-        if not vid or track.source != "youtube":
-            await q.message.reply_text(await _t(update.effective_user.id, "video_yt_only"))
-            return
-        yt_url = f"https://www.youtube.com/watch?v={vid}"
-        try:
-            await q.edit_message_reply_markup(reply_markup=None)
-        except Exception:
-            pass
-        await q.message.reply_text(
-            f"🎬 {track.title[:200]}\nВыбери качество:",
-            reply_markup=_video_quality_picker(vid))
-        context.chat_data[f"url:{vid}"] = {"url": yt_url, "title": track.title}
-        return
-
     # qvid (quality re-fetch buttons under a delivered video) is GONE — owner
     # request 06.11: no post-delivery quality offers. Old messages still
     # carrying qvid buttons fall through here unanswered (the generic

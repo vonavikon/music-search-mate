@@ -2052,9 +2052,12 @@ async def test_quality_pick_downloads_at_picked_height(app, fake_config, tmp_pat
 
 
 @pytest.mark.asyncio
-async def test_dlv_button_shows_full_picker(app, fake_config):
-    """The dlv button (Video on a delivered track) opens the same full-ladder
-    picker: 240-1440, dl:q callbacks, no download until a pick."""
+async def test_dlv_callback_is_gone_no_picker(app, fake_config):
+    """The dlv callback (the 🎬 Video button on a delivered track) has no
+    handler any more: video is link-only. A dlv press — even a well-formed one
+    on a message delivered before the change, with the search state still
+    alive — opens no picker, stores no url state and downloads nothing; the
+    callback just falls through (answered by the generic q.answer())."""
     from services.llm_search import Candidate
     vid = "abc12345678"
     track = Candidate(vid, "Track Title", "Artist", 200, 1000)
@@ -2062,22 +2065,23 @@ async def test_dlv_button_shows_full_picker(app, fake_config):
     media = MagicMock()
     media.download_video = AsyncMock()
 
-    update = _video_cb_update("dlv:5:0")
-    context = _video_context(fake_config, media)
-    with patch("bot.handler._load_state",
-               AsyncMock(return_value={"candidates": [track]})), \
-         patch("bot.handler.get_user_lang", AsyncMock(return_value="ru")):
-        await handle_callback(update, context)
+    for payload in ("dlv:5:0",    # well-formed (old live button)
+                    "dlv:5:x"):   # garbage rank
+        update = _video_cb_update(payload)
+        context = _video_context(fake_config, media)
+        load_state = AsyncMock(return_value={"candidates": [track]})
+        with patch("bot.handler._load_state", load_state):
+            await handle_callback(update, context)
 
-    cq = update.callback_query
-    cq.message.reply_text.assert_awaited_once()
-    text, kwargs = cq.message.reply_text.await_args.args[0], cq.message.reply_text.await_args.kwargs
-    assert "Выбери качество:" in text and "Track Title" in text
-    cbs = [b.callback_data for row in kwargs["reply_markup"].inline_keyboard for b in row]
-    assert cbs == [f"dl:q:{q}:{vid}" for q in ("240", "360", "480", "720", "1080", "1440")]
-    media.download_video.assert_not_awaited()
-    # the picker stores the url state the dl:q callback resolves
-    assert context.chat_data[f"url:{vid}"]["url"] == f"https://www.youtube.com/watch?v={vid}"
+        cq = update.callback_query
+        cq.answer.assert_awaited_once()  # the spinner stops, nothing else happens
+        load_state.assert_not_awaited()  # the router does not resolve the kind at all
+        cq.message.reply_text.assert_not_awaited()
+        cq.edit_message_reply_markup.assert_not_awaited()
+        media.download_video.assert_not_awaited()
+        context.bot.send_video.assert_not_called()
+        # the old picker stored the url state for the dl:q callback
+        assert f"url:{vid}" not in context.chat_data
 
 
 @pytest.mark.asyncio

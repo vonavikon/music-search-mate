@@ -225,69 +225,6 @@ async def test_art_hit_bytes_and_404(client, db_file, art_dir):
     assert (await client.get("/art", params={"artist": "ghost"}, headers=AUTH)).status_code == 404
 
 
-# ════ invalidate ════
-
-async def test_invalidate_deletes_only_its_kind(client, db_file, art_dir):
-    await client.put("/track/v1", json={"base": {"title": "T"}}, headers=AUTH)
-    await client.put("/bio", params={"artist": "Kino"}, json={"lang": "en", "bio": "b1"},
-                     headers=AUTH)
-    await client.put("/bio", params={"artist": "Kino"}, json={"lang": "ru", "bio": "b2"},
-                     headers=AUTH)
-    await client.put("/fact", params={"artist": "Kino", "track": "Song"},
-                     json={"lang": "ru", "fact": "f"}, headers=AUTH)
-    await client.put("/lyrics", params={"artist": "Kino", "track": "Song"},
-                     json={"data": {"plain": "x"}}, headers=AUTH)
-    jpeg = b"\xff\xd8\xffcover"
-    art_file = art_dir / "art1.jpg"
-    art_file.write_bytes(jpeg)
-    async with aiosqlite.connect(db_file) as db:
-        await db.execute(
-            "INSERT INTO art_index (artist_key, album_key, file, bytes, "
-            "last_seen) VALUES ('kino', 'album', 'art1.jpg', ?, ?)",
-            (len(jpeg), time.time()))
-        await db.commit()
-
-    # track: only the track row goes, the rest stays untouched
-    r = await client.post("/invalidate",
-                          json={"kind": "track", "video_id": "v1"},
-                          headers=AUTH)
-    assert r.json() == {"deleted": 1}
-    assert (await client.get("/track/v1",
-                             headers=AUTH)).json() == {"base": None}
-    assert (await client.get("/bio", params={"artist": "Kino", "lang": "en"},
-                             headers=AUTH)).json() == {"bio": "b1"}
-
-    # bio without lang: EVERY lang row of the artist
-    r = await client.post("/invalidate", json={"kind": "bio", "artist": "Kino"},
-                          headers=AUTH)
-    assert r.json() == {"deleted": 2}
-    assert (await client.get("/bio", params={"artist": "Kino", "lang": "en"},
-                             headers=AUTH)).json() == {"bio": None}
-
-    r = await client.post("/invalidate",
-                          json={"kind": "fact", "artist": "Kino",
-                                "track": "song", "lang": "ru"}, headers=AUTH)
-    assert r.json() == {"deleted": 1}
-
-    r = await client.post("/invalidate",
-                          json={"kind": "lyrics", "artist": "Kino",
-                                "track": "Song"}, headers=AUTH)
-    assert r.json() == {"deleted": 1}
-
-    # art: the row AND the file behind it (album key normalized)
-    r = await client.post("/invalidate",
-                          json={"kind": "art", "artist": "Kino",
-                                "album": "Album"}, headers=AUTH)
-    assert r.json() == {"deleted": 1}
-    assert not art_file.exists()
-    assert (await client.get("/art", params={"artist": "Kino"}, headers=AUTH)).status_code == 404
-
-    # unknown kind is a 400, not a silent zero
-    r = await client.post("/invalidate", json={"kind": "nonsense"},
-                          headers=AUTH)
-    assert r.status_code == 400
-
-
 # ════ two-writer discipline ════
 
 async def test_put_survives_locked_db_busy_timeout(client, db_file):

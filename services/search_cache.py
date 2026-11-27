@@ -40,7 +40,6 @@ import contextlib
 import hashlib
 import json
 import logging
-import os
 import re
 import time
 import unicodedata
@@ -49,6 +48,8 @@ from pathlib import Path
 import aiosqlite
 
 from config import DATA_DIR
+# The one env reader of the bot's caches (empty/garbage -> the default).
+from services.meta_cache import _env_float
 
 log = logging.getLogger(__name__)
 
@@ -96,17 +97,6 @@ CREATE TABLE IF NOT EXISTS search_cache (
 );
 CREATE INDEX IF NOT EXISTS idx_search_cache_created ON search_cache(created_ts);
 """
-
-
-def _env_float(name: str, default: float) -> float:
-    raw = (os.getenv(name) or "").strip()
-    if not raw:
-        return default
-    try:
-        return float(raw)
-    except ValueError:
-        log.warning("%s=%r is not a number, using default %s", name, raw, default)
-        return default
 
 
 # ---------- keys ----------

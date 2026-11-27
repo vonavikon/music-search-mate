@@ -12,6 +12,7 @@ import sys
 import threading
 from dataclasses import dataclass
 
+import asyncio
 import pytest
 from telegram._bot import Bot
 from telegram.ext import ApplicationBuilder
@@ -333,7 +334,6 @@ def fake_config():
         url_allowed_hosts=("youtube.com", "youtu.be", "soundcloud.com", "bandcamp.com", "vk.com"),
         data_retention_days=180,
         tg_api_id=0,
-        tg_api_hash="",
         local_bot_api_url="",
     )
 
@@ -367,11 +367,27 @@ async def app(fake_config, bot):
         pass
 
 
+@pytest.fixture(autouse=True)
+def _store_in_tmp(tmp_path, monkeypatch):
+    """База движка у каждого теста своя, в tmp, со схемой. services.store
+    импортирует DB_PATH из config при загрузке модуля, поэтому патч одного
+    config.DB_PATH не действовал: тесты бота писали в настоящий
+    data/music-search.db разработчика (найдено 27.11.2026 по времени файла).
+    В CI, где этого файла нет, набор и так зелёный, значит пустая база никого
+    не ломает; схема создаётся, чтобы store-функции вели себя как в бою."""
+    db_file = tmp_path / "music-search.db"
+    monkeypatch.setattr("services.store.DB_PATH", str(db_file))
+    from services import store as _store
+    asyncio.run(_store.init_db())
+    yield db_file
+
+
 @pytest.fixture
 def db_path(tmp_path, monkeypatch):
     db_file = tmp_path / "test-music-search.db"
     monkeypatch.setattr("config.DB_PATH", str(db_file))
     monkeypatch.setattr("config.DATA_DIR", str(tmp_path))
+    monkeypatch.setattr("services.store.DB_PATH", str(db_file))
     return db_file
 
 

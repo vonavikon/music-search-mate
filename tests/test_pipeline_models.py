@@ -1,15 +1,19 @@
-"""Tests for the per-pipeline model config (LLM_MODEL_PIPELINES, bake-off
+"""Tests for the per-pipeline model setting (LLM_MODEL_PIPELINES, bake-off
 2026-11-04: model swaps must be config-only).
 
+The setting lives in the env and is read AT CALL TIME by the pipeline_model
+helper (services.llm_search; the parser is config.parse_pipeline_models).
+Config carries no per-pipeline mapping: load_config freezes only the global
+LLM_MODEL - the client's own model, i.e. what every pipeline runs on while
+LLM_MODEL_PIPELINES is unset.
+
 Contract under test:
-  - config parsing (config.parse_pipeline_models via load_config): a full
-    mapping carries every intent; a PARTIAL mapping fills the missing intents
-    with the global llm_model; absent/empty env maps every pipeline to the
-    global model (zero behavior change). Garbage entries are skipped.
-  - the pipeline_model helper (services.llm_search): normalization matches
-    routing ("Similar Tracks" -> the similar key); a configured-but-unlisted
-    intent returns the global default; unknown intents and None return None
-    (the client's own model); an absent env returns None everywhere.
+  - the setting through pipeline_model: a full mapping carries every intent;
+    a PARTIAL mapping fills the missing intents with the global LLM_MODEL.
+    Normalization matches routing ("Similar Tracks" -> the similar key); a
+    configured-but-unlisted intent returns the global default; unknown
+    intents and None return None (the client's own model); an absent env
+    returns None everywhere. Garbage entries are skipped.
   - chat_json model override called-through: the request body carries the
     override for that single call, the client's own model otherwise.
   - e2e wiring: with LLM_MODEL=model-global, LLM_MODEL_PIPELINES=similar=
@@ -17,6 +21,8 @@ Contract under test:
     llm-extract call runs on model-global (the intent does not exist before
     LLM#1 answers) and the llm-rank call inside the shared _rank_and_decide
     runs on model-sim — two spied calls, two distinct configured models.
+    With LLM_MODEL_PIPELINES absent or empty both calls run on the client's
+    own model: the swap changes nothing until the env is set.
 
 Mocking follows tests/test_llm_search.py: chat_json patched on the
 bothub_client fixture (already-parsed dicts, dispatched by gen_name),
@@ -31,8 +37,8 @@ from config import load_config, parse_pipeline_models
 from services.llm_search import pipeline_model, search_candidates
 
 
-_ALL_GLOBAL = {"this_track": "global-m", "similar": "global-m", "mood": "global-m",
-               "from_source": "global-m", "surprise": "global-m"}
+_INTENTS = ("this_track", "similar", "mood", "from_source", "surprise")
+_ALL_GLOBAL = {intent: "global-m" for intent in _INTENTS}
 
 
 def _env_only(monkeypatch, llm_model=None, pipelines=None):
@@ -42,6 +48,12 @@ def _env_only(monkeypatch, llm_model=None, pipelines=None):
     monkeypatch.setattr("config.load_dotenv", lambda: None)
     monkeypatch.setenv("BOT_TOKEN", "t")
     monkeypatch.setenv("BOTHUB_API_KEY", "k")
+    _pin_env(monkeypatch, llm_model, pipelines)
+
+
+def _pin_env(monkeypatch, llm_model, pipelines):
+    """LLM_MODEL and LLM_MODEL_PIPELINES as the tests need them (a developer's
+    shell or repo .env must not leak in); pipelines=None -> the var is absent."""
     monkeypatch.delenv("LLM_MODEL", raising=False)
     monkeypatch.delenv("LLM_MODEL_PIPELINES", raising=False)
     if llm_model is not None:
@@ -50,50 +62,53 @@ def _env_only(monkeypatch, llm_model=None, pipelines=None):
         monkeypatch.setenv("LLM_MODEL_PIPELINES", pipelines)
 
 
-# ════ 1. config parsing ════
+def _all_intents() -> dict:
+    return {intent: pipeline_model(intent) for intent in _INTENTS}
 
-def test_config_parsing_full(monkeypatch):
-    """All five intents configured: the dict carries each model verbatim."""
-    _env_only(monkeypatch, llm_model="global-m", pipelines=(
-        "this_track=m1,similar=m2,mood=m3,from_source=m4,surprise=m5"))
-    cfg = load_config()
-    assert cfg.llm_model == "global-m"
-    assert cfg.llm_model_pipelines == {
+
+# ════ 1. the setting through pipeline_model ════
+
+def test_live_full_mapping(monkeypatch):
+    """All five intents configured: each lookup returns its model verbatim."""
+    _pin_env(monkeypatch, "global-m",
+             "this_track=m1,similar=m2,mood=m3,from_source=m4,surprise=m5")
+    assert _all_intents() == {
         "this_track": "m1", "similar": "m2", "mood": "m3",
         "from_source": "m4", "surprise": "m5",
     }
 
 
-def test_config_parsing_partial_defaults_to_global(monkeypatch):
-    """A partial mapping: only similar is swapped, every other intent (and
-    the global field) keeps the global model."""
-    _env_only(monkeypatch, llm_model="global-m", pipelines="similar=m2")
-    cfg = load_config()
-    assert cfg.llm_model == "global-m"
-    assert cfg.llm_model_pipelines == {**_ALL_GLOBAL, "similar": "m2"}
+def test_live_partial_mapping_defaults_to_global(monkeypatch):
+    """A partial mapping: only similar is swapped, every other intent keeps
+    the global model."""
+    _pin_env(monkeypatch, "global-m", "similar=m2")
+    assert _all_intents() == {**_ALL_GLOBAL, "similar": "m2"}
 
 
-def test_config_parsing_absent_all_global(monkeypatch):
-    """No LLM_MODEL_PIPELINES in the env: every pipeline equals the global
-    model — the config-only swap changes nothing until it is set."""
-    _env_only(monkeypatch, llm_model="global-m")
-    cfg = load_config()
-    assert cfg.llm_model_pipelines == _ALL_GLOBAL
-
-
-def test_config_parsing_empty_string_all_global(monkeypatch):
-    """LLM_MODEL_PIPELINES= (empty): same as absent — all global."""
-    _env_only(monkeypatch, llm_model="global-m", pipelines="")
-    assert load_config().llm_model_pipelines == _ALL_GLOBAL
+def test_live_garbage_entries_skipped(monkeypatch):
+    """Garbage entries (no '=', empty side, an intent that is not a pipeline)
+    are skipped silently, the same tolerance as _parse_ids; keys are
+    lowercased to the pipeline names."""
+    _pin_env(monkeypatch, "global-m",
+             "SIMILAR=m2, mood = m3 ,bogus,,=x,noequals")
+    assert _all_intents() == {**_ALL_GLOBAL, "similar": "m2", "mood": "m3"}
+    assert pipeline_model("bogus") is None  # configured, but not a pipeline
 
 
 def test_parse_pipeline_models_skips_garbage():
-    """Garbage entries (no '=', empty side) are skipped silently, the same
-    tolerance as _parse_ids; keys are lowercased to the pipeline names."""
+    """The parser itself: the mapping always carries the five intents with
+    the garbage skipped (the contract pipeline_model builds on)."""
     assert parse_pipeline_models(
         "SIMILAR=m2, mood = m3 ,bogus,,=x,noequals", "global-m") == {
         **_ALL_GLOBAL, "similar": "m2", "mood": "m3",
     }
+
+
+def test_load_config_freezes_the_global_model_only(monkeypatch):
+    """load_config carries the global LLM_MODEL - the client's own model,
+    what every pipeline runs on while LLM_MODEL_PIPELINES is unset."""
+    _env_only(monkeypatch, llm_model="global-m", pipelines="similar=m2")
+    assert load_config().llm_model == "global-m"
 
 
 # ════ 2. the pipeline_model helper ════
@@ -127,6 +142,13 @@ def test_pipeline_model_absent_env_is_none(monkeypatch):
     assert pipeline_model("this_track") is None
 
 
+def test_pipeline_model_empty_env_is_none(monkeypatch):
+    """LLM_MODEL_PIPELINES= (empty or whitespace): same as absent."""
+    for raw in ("", "   "):
+        monkeypatch.setenv("LLM_MODEL_PIPELINES", raw)
+        assert _all_intents() == {intent: None for intent in _INTENTS}
+
+
 # ════ 3. chat_json model override called-through (request body) ════
 
 @pytest.mark.asyncio
@@ -155,17 +177,15 @@ async def test_chat_json_model_override_in_request_body(bothub_client):
     assert [b["model"] for b in bodies] == ["fake-model", "override-m", "fake-model"]
 
 
-# ════ 4. e2e: extract keeps the global model, rank takes the pipeline's ════
+# ════ 4. e2e: extract keeps the client's model, rank takes the pipeline's ════
 
-@pytest.mark.asyncio
-async def test_e2e_similar_extract_global_rank_per_pipeline(bothub_client, monkeypatch):
-    """End-to-end similar search with LLM_MODEL=model-global and
-    LLM_MODEL_PIPELINES=similar=model-sim, the client built on model-global
-    (exactly what load_config + main.py do): the extract call runs on
-    model-global — the intent does not exist before LLM#1 answers — and the
-    rank call inside the shared _rank_and_decide runs on model-sim."""
-    monkeypatch.setenv("LLM_MODEL", "model-global")
-    monkeypatch.setenv("LLM_MODEL_PIPELINES", "similar=model-sim")
+async def _spied_similar_search(bothub_client, monkeypatch,
+                                pipelines) -> list[tuple[str, str]]:
+    """A similar search with LLM_MODEL=model-global, LLM_MODEL_PIPELINES=
+    `pipelines` (None = absent) and the client built on model-global
+    (exactly what load_config + main.py do). Returns (gen_name, EFFECTIVE
+    model) of every chat_json call: the override or the client's own model."""
+    _pin_env(monkeypatch, "model-global", pipelines)
     bothub_client._model = "model-global"  # emulate load_config wiring
 
     extract = {
@@ -198,7 +218,6 @@ async def test_e2e_similar_extract_global_rank_per_pipeline(bothub_client, monke
 
     async def spy_chat(system, user, max_tokens=None, trace=None,
                        gen_name="llm", model=None):
-        # record the EFFECTIVE model: the override or the client's own
         captured.append((gen_name, model or bothub_client._model))
         return extract if gen_name == "llm-extract" else rank
 
@@ -210,5 +229,29 @@ async def test_e2e_similar_extract_global_rank_per_pipeline(bothub_client, monke
 
     assert out.intent == "similar"
     assert out.candidates[out.best_index].video_id == "v1"
+    return captured
+
+
+@pytest.mark.asyncio
+async def test_e2e_similar_extract_global_rank_per_pipeline(bothub_client, monkeypatch):
+    """End-to-end similar search with LLM_MODEL=model-global and
+    LLM_MODEL_PIPELINES=similar=model-sim: the extract call runs on
+    model-global — the intent does not exist before LLM#1 answers — and the
+    rank call inside the shared _rank_and_decide runs on model-sim."""
+    captured = await _spied_similar_search(bothub_client, monkeypatch,
+                                           "similar=model-sim")
     # two spied calls, two distinct configured models
     assert captured == [("llm-extract", "model-global"), ("llm-rank", "model-sim")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pipelines", [None, ""], ids=["absent", "empty"])
+async def test_e2e_pipelines_unset_every_call_on_the_client_model(
+        bothub_client, monkeypatch, pipelines):
+    """LLM_MODEL_PIPELINES absent or empty: pipeline_model gives no override
+    for any intent, so both calls run on the client's own model = the global
+    one — the config-only swap changes nothing until the env is set."""
+    _pin_env(monkeypatch, "model-global", pipelines)
+    assert _all_intents() == {intent: None for intent in _INTENTS}
+    captured = await _spied_similar_search(bothub_client, monkeypatch, pipelines)
+    assert captured == [("llm-extract", "model-global"), ("llm-rank", "model-global")]
