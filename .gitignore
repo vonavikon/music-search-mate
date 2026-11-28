@@ -12,6 +12,7 @@ logs/
 *.opus
 .DS_Store
 tests/artifacts/
+acceptance/live-feedback/raw/
 .pytest_cache/
 
 # Security audit 2026-11-02: backups/tarballs are never committed

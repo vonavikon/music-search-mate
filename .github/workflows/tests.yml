@@ -33,10 +33,12 @@ jobs:
       # the first half; the deploy-side CI gate patch lives in
       # docs/ci-audit-2026-11-12.md (deploy workflows are owned elsewhere).
       - name: Telegram alert to owner on failure
-        # Public mirror (music-search-mate) has no MSM_DEV_BOT_TOKEN: skip there.
+        # Public mirror (music-search-mate) has neither secret: skip there.
         if: failure() && github.repository == 'vonavikon/music-search-bot'
         env:
-          TG_TOKEN: ${{ secrets.MSM_DEV_BOT_TOKEN }}
+          # Канал алертов: бот-ассистент владельца (решение 28.11.2026), секрет
+          # ставит scripts/set_alert_bot_secret.sh; пока его нет, идёт прежним ботом.
+          TG_TOKEN: ${{ secrets.ALERT_BOT_TOKEN || secrets.MSM_DEV_BOT_TOKEN }}
           # 124882477 is the owner's personal Telegram chat id, NOT a secret.
           TG_CHAT_ID: "124882477"
         run: |
