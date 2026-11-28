@@ -243,6 +243,8 @@ _T = {
                    "en": "Found {title}, but YouTube refuses to let me download it right now. Try again in a minute or send a direct link to this track."},
     "degraded_notice": {"ru": "Нейросеть что-то недоступна, пока пойду более простым путём.",
                         "en": "The AI is unavailable for a moment, going the simple way for now."},
+    "injection_way_on": {"ru": "Это бот поиска музыки: напиши трек, настроение или источник, и я найду.",
+                         "en": "This is a music search: type a track, a mood or where you heard it."},
     "slow_wait": {"ru": "Telegram просит подождать {sec} с из-за медленного режима группы, файл едет…",
                   "en": "Telegram asks to wait {sec}s: the group has slow mode on, the file is on its way…"},
     "slow_mode_group": {"ru": "В группе включён медленный режим, Telegram не даёт прислать файл. Сделайте бота админом группы или ослабьте режим.",
@@ -1462,6 +1464,13 @@ async def _do_search(update, context, status, desc, excluded_ids=None,
 _DROP_TOLERANCE = 0.35
 
 
+def _injection_notice(joke: str, way_on: str) -> str:
+    """Текст заглушки-реакции на промпт-инъекцию (28.11.2026, замысел
+    владельца): строка-шутка из движка и пустая строка, и подсказка, что
+    писать дальше, на языке пользователя."""
+    return f"{(joke or '').strip()}\n\n{(way_on or '').strip()}".strip()
+
+
 async def _finish_search(update, context, status, out, desc, user):
     """SearchOut post-processing: insert_query + session + clarify/auto-download/preview.
     Shared by new searches and refinement - they differ only in desc and excluded_ids (in _do_search)."""
@@ -1612,6 +1621,21 @@ async def _finish_search(update, context, status, out, desc, user):
         if trace:
             trace.finish(output={"decision": decision,
                                  "best": best.title if best else None})
+
+    if best and out.signals.get("injection") and out.intro:
+        # (28.11.2026, замысел владельца) Заглушка-реакция на промпт-инъекцию:
+        # бот «ведётся» и выдаёт трек. Строка-шутка остаётся над аудио:
+        # статус-сообщение становится ею и дальше не трогается (status = None),
+        # а трек едет обычным путём.
+        if status:
+            try:
+                await status.edit_text(_injection_notice(
+                    out.intro, await _t(user.id, "injection_way_on")))
+            except Exception as e:
+                log.debug("injection notice not shown: %s", str(e)[:80])
+        status = None
+        await insert_event(user_id=user.id, kind="injection_reaction",
+                           query_id=query_id, video_id=best.video_id)
 
     if best:
         # Audio head start (owner complaint 04.11: the user sat waiting between
