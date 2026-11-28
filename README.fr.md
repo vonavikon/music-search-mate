@@ -4,7 +4,7 @@
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![tests](https://github.com/vonavikon/music-search-mate/actions/workflows/tests.yml/badge.svg)](https://github.com/vonavikon/music-search-mate/actions/workflows/tests.yml)
-[![VirusTotal](https://img.shields.io/badge/VirusTotal-59%2F59_clean-brightgreen)](https://www.virustotal.com/gui/file/161f2d972cb821e6a3dc38fddc315aeb712540e6b84fbb8ea4ee82f0d120f0b3)
+[![VirusTotal](https://img.shields.io/badge/VirusTotal-62%2F62_clean-brightgreen)](https://www.virustotal.com/gui/file/4581457167c88dfe8f2a6342df4f11c47e70930244c852b431a03645839a507e)
 
 [Русский](README.ru.md) · [English](README.md) · [中文](README.zh.md) · [Español](README.es.md) · **Français**
 
