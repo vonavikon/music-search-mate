@@ -491,8 +491,11 @@ async def test_artist_with_neighbors_keeps_the_similar_flow(bothub_client):
     assert h.out.intent == "similar"
     assert "typo_rescue" not in h.out.signals
     assert h.out.intro == _EXTRACT["intro"]
-    # Сосед встал во главу запросов LLM#1, поиска по фразе не было
-    assert h.searches == [(("Ty Dolla $ign", *_LLM_QUERIES), 20, None)]
+    # Сосед в запросах, поиска по фразе не было. С 28.11.2026 перед соседями
+    # идут до трёх запросов названных треков (в этом extract каждый запрос
+    # LLM#1 называет трек), четвёртый остаётся за соседом.
+    assert h.searches == [(("YG Go Loko", "Ty Dolla Sign Or Nah", "DJ Quik Hand in Hand",
+                            "Ty Dolla $ign", "The Game All Eyez ft. Jeremih"), 20, None)]
     assert spy_has_no_rescue(h.spy)
 
 
@@ -1184,12 +1187,15 @@ async def test_ordinary_flow_with_every_neighbour_rejected_is_unchanged(bothub_c
 
 
 @pytest.mark.parametrize("streak, want", [
-    (1, ("Raveena", "SiR", *_LLM_QUERIES)),
+    (1, ("YG Go Loko", "Ty Dolla Sign Or Nah", "DJ Quik Hand in Hand",
+         "Raveena", "SiR", "The Game All Eyez ft. Jeremih")),
     (3, _LLM_QUERIES),
 ], ids=["streak-1", "streak-3"])
 async def test_ordinary_similar_flow_keeps_the_streak_rotation(bothub_client, streak, want):
-    """Без передачи окно соседей сдвигается на streak как прежде: поток
-    «похожего» не изменился."""
+    """Без передачи окно соседей сдвигается на streak как прежде. С
+    28.11.2026 перед соседями идут до трёх запросов названных треков
+    (см. tests/test_similar_named_tracks.py); без соседей порядок LLM#1
+    прежний."""
     h = await _run(bothub_client, _DESC, _EXTRACT,
                    resolved=dict(_RESOLVED, neighbors=list(_REAL_RESOLVED["neighbors"])),
                    restart_streak=streak)

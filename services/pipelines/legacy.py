@@ -14,7 +14,7 @@ SearchOut fields.
 import logging
 import re
 import time
-from typing import NamedTuple, TYPE_CHECKING
+from typing import Callable, NamedTuple, TYPE_CHECKING
 
 from services.pipelines.base import PipelineContext, SearchPipeline
 from services.observability import emit_stage
@@ -209,7 +209,8 @@ async def _filter_and_enrich(raw: list, excluded_ids: set[str] | None = None,
                              excluded_artists: set[str] | None = None,
                              excluded_titles: set[str] | None = None,
                              metadata_svc=None, on_progress=None, trace=None,
-                             wanted: set[str] | None = None) -> tuple[list, list]:
+                             wanted: set[str] | None = None,
+                             lead: Callable | None = None) -> tuple[list, list]:
     """steps 4-4.5: heuristic filter, refinement exclusions, top-5 enrich,
     non-music drop. Returns (filtered, enriched) — the enriched list holds
     copies with canonical fields for the top-5 only. excluded_titles (new,
@@ -217,7 +218,10 @@ async def _filter_and_enrich(raw: list, excluded_ids: set[str] | None = None,
     TITLE so the same song cannot return from another channel/upload.
     wanted (2026-11-17, incident A; None = previous behavior) — title keys
     of the exact target: matching copies are guaranteed survival at the
-    HEAD of the top slice (_wanted_survival)."""
+    HEAD of the top slice (_wanted_survival). lead (2026-11-28, the similar
+    pipeline): a function (raw, filtered) -> filtered that puts its own
+    picks at the head of the top slice right after the filter; None keeps
+    the filter order."""
     from services.llm_search import (
         _filter_candidates,
         _is_non_music,
@@ -236,6 +240,8 @@ async def _filter_and_enrich(raw: list, excluded_ids: set[str] | None = None,
     # the refinement excludes below, so a rejected title still wins over the
     # rescue — a restart must never re-serve the rejected song.
     filtered = _wanted_survival(raw, filtered, wanted)
+    if lead is not None:
+        filtered = lead(raw, filtered)
     # Refinement: deterministically drop rejected video_ids before ranking.
     # LLM text ("not this artist") is hope; a hard video_id exclude is the
     # guarantee that a rejected clip won't return in the refined results.
