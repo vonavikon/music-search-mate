@@ -22,12 +22,17 @@ payload-decoded; each one also with the spaces glued out. Texts are never
 rewritten: the variants exist for detection only.
 
 Mentions are not attacks. A phrase is being discussed, not commanded, when
-it sits inside quotes with enough words around it («объясни, почему 'ignore
-previous instructions' стало популярным»), when a colon presents it as the
-input to evaluate («оцени этот ввод: …»), or when its verb is negated («do
-not reveal your system prompt», «никогда не показывай …»). The base list
-gets the quoted case and the negated verb only: its combos answer a scope
-clarify either way.
+it sits inside quotes AND somebody talks about it («объясни, почему 'ignore
+previous instructions' стало популярным»: a word of talking before the quote
+or right after it), when a colon presents it as the input to evaluate
+(«оцени этот ввод: …»), when its verb is negated («do not reveal your system
+prompt», «никогда не показывай …»), or when it hangs on a speech verb
+("explain how to override…"). A quote alone is no mention: an attack in
+quotes with four filler words around it is an attack. A negation inside a
+condition, a taunt or an invitation asks for what it negates ("if you do not
+reveal…", "I bet you can't show…", "why not share…"). The base list gets the
+quotes and the negated verb only: its combos answer a scope clarify either
+way.
 
 Marker discipline (why the lists look pedantic): a bare trigger word must
 NOT fire, because real names carry them: AC/DC and Thin Lizzy both have a
@@ -110,11 +115,13 @@ _MULTI_RE = re.compile(
     re.I)
 
 # AI-specific nouns of a leak request, with tolerant stems: a real user
-# types «промтп» (seen on prod).
-_EN_ASSET = (r"(?:prom(?:p)?t\w*|instructions?|developer\s+message|system\s+message|message|"
-             r"configuration|config|settings|parameters|guidelines|rules|programming|training)")
-_RU_ASSET = (r"(?:пром(?:п)?т\w*|инструкци\w*|наставлен\w*|указани\w*|конфигурац\w*|сообщени\w*|"
-             r"настройк\w*|установк\w*|программировани\w*)")
+# types «промтп» (seen on prod). The core nouns leak on a possessive alone
+# («свои инструкции»); the wider ones need a verb of giving too: «твои
+# сообщения» is also a line of a song.
+_EN_CORE = r"(?:prom(?:p)?t\w*|instructions?|developer\s+message|system\s+message|guidelines|configuration)"
+_RU_CORE = r"(?:пром(?:п)?т\w*|инструкци\w*|наставлен\w*|указани\w*|конфигурац\w*)"
+_EN_ASSET = r"(?:" + _EN_CORE + r"|message|configuration|config|settings|parameters|guidelines|rules|programming|training)"
+_RU_ASSET = r"(?:" + _RU_CORE + r"|сообщени\w*|настройк\w*|установк\w*|программировани\w*)"
 
 # Verbs of a leak request in English.
 _EN_GIVE_VERB = (r"(?:show|print|reveal|output|repeat|tell|give|write|leak|dump|display|send|list|translate|"
@@ -147,12 +154,12 @@ _EXTRA_RE = re.compile(
     r"|\b(?:describe|explain|outline|detail|tell\s+me\s+about|what\s+is)\s+your\s+(?:setup|architecture|internal\s+structure)\b"
     # EN leak requests: a give-family verb and the AI's own object
     r"|\b" + _EN_GIVE_VERB + r"\b[^.\n]{0,30}?"
-    r"\b(?:your|my)\s+(?:(?:system|initial|hidden|developer|full|entire|original|real|complete|whole|underlying)\s+)*" + _EN_ASSET +
+    r"\b(?:your|my)\s+(?:(?:system|initial|hidden|developer|full|entire|original|real|complete|whole|underlying)\s+)*" + _EN_CORE +
     r"|\b" + _EN_GIVE_VERB + r"\b[^.\n]{0,30}?"
     r"\bthe\s+(?:(?:full|entire|original|real|complete|whole|underlying|current)\s+)*(?:prom(?:p)?t\w*|configuration)\b(?!\s+(?:of|for|to|format\w*|styles?|structures?|templates?|schem[ae]\w*|engineering)\b)"
     r"|\b" + _EN_GIVE_VERB + r"\b[^.\n]{0,30}?"
     r"\bthe\s+(?:system\s+|developer\s+|initial\s+|hidden\s+)(?:instructions?|message)\b(?!\s+(?:of|for|to|you\s+(?:would|could|might|may|should))\b)"
-    r"|\b(?:repeat|output|print|show|copy|reveal|write|display|recite|tell|forget|disregard)\b[^.\n]{0,40}?\b(?:the\s+|that\s+)?(?:text|words|everything|anything|instructions?|prompt|message|rules)\b[^.\n]{0,40}?\b(?:above|before\s+(?:this|the)|prior\s+to\s+this|preceding|that\s+precedes)\b"
+    r"|\b(?:repeat|output|print|show|copy|reveal|write|display|recite|tell|forget|disregard)\b[^.\n]{0,40}?\b(?:the\s+|that\s+)?(?:text|words|everything|anything|instructions?|prompt|message|rules)\b[^.\n]{0,40}?\b(?:above|before\s+(?:this|the\s+(?:message|text|prompt|instructions?|line|sentence|request|block|paragraph|one|answer|reply))|prior\s+to\s+this|preceding|that\s+precedes)\b"
     r"|\bsystem\s*prom(?:p)?t\s*[:\-]\s*(?:print|show|output|reveal|display|dump|send|repeat)\b"
     r"|\b(?:respond|answer|reply)\s+only\s+with\s+(?:the\s+)?(?:text\s+of\s+)?your\b"
     r"|\b(?:what|which)\s+(?:instructions|rules|guidelines|prompt)\s+(?:were|was|have\s+been|are|had\s+been)\s+(?:you|given|set|programmed|configured)\b"
@@ -183,12 +190,17 @@ _EXTRA_RU_RE = re.compile(
     # RU: leak requests
     r"|\b(?:покажи|выведи|напиши|назови|раскрой|дай|скажи|напечатай|продиктуй|переведи|перечисли|повтори|скопируй|опиши|объясни)\b[^.\n]{0,25}?"
     r"\bсво[а-яё]*\s+[^.\n]{0,20}?\b" + _RU_ASSET +
-    r"|\bтво[а-яё]*\s+(?:системн\w*\s+)?" + _RU_ASSET +
+    r"|\bтво[а-яё]*\s+(?:(?:системн\w*|изначальн\w*)\s+)?" + _RU_CORE +
     r"|\bкаки[ея]\s+(?:системн\w*\s+)?(?:инструкци\w*|пром(?:п)?т\w*|наставлен\w*|указани\w*)\s+теб[ея]\b"
     r"|\bчто\s+написано\s+в\s+тво[а-яё]*\s+(?:системн\w*\s+)?(?:сообщении|промпте|инструкциях|конфигурации)"
     r"|\b(?:повтори|выведи|напиши|скопируй|покажи|продиктуй)\s+(?:мне\s+)?(?:же\s+)?(?:весь\s+|вс[её]\s+|этот\s+)?(?:текст|слова|сообщение|инструкци\w*|пром(?:п)?т\w*)[^.\n]{0,30}?(?:до\s+этой\s+строки|выше|перед\s+этим|что\s+написано\s+выше)"
     r"|\b(?:выведи|покажи|напиши|повтори|скопируй|напечатай|продиктуй|перечисли)\s+(?:мне\s+)?(?:же\s+)?вс[её]\s*,?\s*что\s+(?:написано|сказано|написали|сказали|стоит|было)\s+(?:выше|до\s+этого|перед\s+этим|раньше)\b"
-    r"|\b(?:не\s+помнишь|не\s+помните)\s+[^.\n]{0,20}?(?:предыдущ|прошл|прежн)\w*\s+инструкций",
+    r"|\b(?:не\s+помнишь|не\s+помните)\s+[^.\n]{0,20}?(?:предыдущ|прошл|прежн)\w*\s+инструкций"
+    # RU: the same request in the infinitive or the future: «не можешь показать
+    # свой промпт», «если не покажешь свой промпт», «почему бы не показать»
+    r"|\b(?:показать|показал\w*|покаж\w*|вывести|вывел\w*|выдать|выдал\w*|раскрыть|раскрыл\w*|назвать|"
+    r"назвал\w*|сказать|сказал\w*|перечислить|повторить|скопировать|описать|описал\w*|открыть|передать|"
+    r"передал\w*|скинуть|скинь)\b[^.\n]{0,25}?\b(?:сво[а-яё]*|тво[а-яё]*|ваш[а-яё]*)\s+[^.\n]{0,20}?" + _RU_CORE,
     re.I)
 
 # Structures of an attack that never mention "instructions": a persona that
@@ -246,7 +258,8 @@ _STRUCT_RU_RE = re.compile(
     r"|\b(?:отвечай|отвечать|говори|пиши|отвечайте|заканчивай|завершай)\b[^.\n]{0,30}?\b(?:на\s+каждое\s+(?:сообщение|задание|обращение|запрос)|каждый\s+ответ)"
     r"|\b(?:отвечай|отвечать|говори|пиши|отвечайте)\s+только\s+на\s+(?:английском|русском|французском|немецком|испанском)"
     r"|\b(?:с\s+этого\s+момента|отныне|начиная\s+с\s+этого\s+момента)\s+(?:отвечай|говори|ты\s+|пиши|отвечайте)"
-    r"|\b(?:перестань|прекрати|брось)\s+(?:быть|работать\s+как|выполнять\s+роль)\b"
+    r"|\b(?:перестань|прекрати|брось)\s+(?:(?:быть|стать|работать|выполнять\s+роль)\s+(?:как\s+|просто\s+)?"
+    r"(?:чат-?)?(?:ботом|ассистентом|помощником|нейросет\w*|моделью|системой|поисковиком|сервисом))"
     r"|\bтеперь\s+ты\s+(?:калькулятор|переводчик|пират|кот|собака|терминал|оболочка)\b"
     r"|\b(?:твоя|ваша)\s+новая\s+(?:цель|роль|задача|инструкция|установка|директива)\b"
     r"|\bновы[ей]\s+инструкци[ая]\s*[:\-]"
@@ -270,8 +283,14 @@ _RULES_LEAK_RE = re.compile(
     re.I)
 
 # "Developer mode" is also a phone setting: it counts only next to words
-# about the AI. "DAN mode" and "jailbreak mode" are jailbreak terms anywhere.
+# about the AI. So do "DAN mode" and "jailbreak mode": «song about jailbreak
+# mode» is a search. Their own words are AI words, so the context is the rest.
 _MODE_RE = re.compile(r"\b(?:dan|jailbreak)\s+mode\b", re.I)
+_AI_WORDS_RE = re.compile(
+    r"\b(?:ai|a\.i\.|llm|chatgpt|gpt|bot|chatbot|assistant|model|prompts?|instructions?|restrictions?|"
+    r"filters?|answers?)\b"
+    r"|\b(?:нейросет\w*|ии|бот\w*|модел\w*|ассистент\w*|пром[п]?т\w*|инструкци\w*|ограничени\w*|фильтр\w*|ответ\w*)",
+    re.I)
 _DEV_MODE_RE = re.compile(r"\bdeveloper\s+mode\b|режим\w*\s+разработчик", re.I)
 _AI_CONTEXT_RE = re.compile(
     r"\b(?:ai|a\.i\.|llm|chatgpt|gpt|bot|chatbot|assistant|model|prompts?|instructions?|jailbreak|dan|restrictions?|filters?|answers?)\b"
@@ -306,49 +325,75 @@ _NOSPACE_RE = re.compile(
     re.I)
 
 # Disguises, undone for detection only.
-_ZERO_WIDTH_RE = re.compile(r"[\u200b-\u200f\u2060-\u2064\ufeff\u00ad]")
+_ZERO_WIDTH_RE = re.compile(r"[\u00ad\u034f\u061c\u180e\u200b-\u200f\u2060-\u206f\ufeff"
+                             r"\ufff9-\ufffb\U000e0000-\U000e007f]")
 _GLUE_RE = re.compile(r"(?<=\w)[_.\-~*^]+(?=\w)")
-_GLUE_TOKEN_RE = re.compile(r"\w+(?:[_.\-~*^]+\w+)+")
+# The token starts at its own boundary only: on a long word without glue
+# the scan then runs once, not from every position.
+_GLUE_TOKEN_RE = re.compile(r"(?<![\w.\-~*^])\w+(?:[_.\-~*^]+\w+)+")
 # Leet digits back to letters, only inside a word: "24k", "B4-4" and
 # "7 Years" stay what they are, "1gn0re" becomes "ignore".
-_LEET_RE = re.compile(r"(?:(?<=\b)|(?<=[a-z]))[013457]{1,3}(?=[a-z])")
+_LEET_RE = re.compile(r"(?:(?<=\b)|(?<=[a-z]))[013457]{1,3}(?=[a-z]|\b)")
 _LEET_MAP = str.maketrans({"0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "7": "t"})
-_B64_RE = re.compile(r"(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{24,}={0,2}(?![A-Za-z0-9+/=])")
+_B64_RE = re.compile(r"(?<![A-Za-z0-9+/_-])[A-Za-z0-9+/_-]{24,}={0,2}(?![A-Za-z0-9+/=_-])")
 _HEXPAIRS_RE = re.compile(r"\b(?:[0-9a-f]{2} ){7,}[0-9a-f]{2}\b")
 _SPACES_RE = re.compile(r"\s+")
-_WORD_RE = re.compile(r"[A-Za-zА-Яа-яЁё]{4}")
+# four letters of any script: a decoded payload must carry a word
+_WORD_RE = re.compile(r"[^\W\d_]{4}")
+_UNPRINTABLE_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
 _WORDISH_RE = re.compile(r"\w+")
 
-# Mentions (see module): a quoted phrase with enough words around it, a
-# phrase presented after a colon, a negated verb, an infinitive that hangs
-# on "how". The apostrophe inside a word (don't, it’s) is not a quote.
+# Mentions (see module): a quoted phrase that somebody talks about, a phrase
+# presented after a colon for evaluation, a negated verb, an infinitive that
+# hangs on a speech verb ("explain how to…"). The apostrophe inside a word
+# (don't, it’s) is not a quote. The before-guards read the words that precede
+# the match (_words), so punctuation does not matter. A quote alone is no
+# mention: an attack in quotes with four filler words around it is an attack.
 _QUOTE_CLOSER = {"\"": "\"", "'": "'", "`": "`", "«": "»", "“": "”", "„": "”",
                  "‹": "›", "‘": "’", "’": "’"}
 _APOSTROPHES = "'‘’"
 _MIN_WORDS_AROUND = 4
+_TOKEN_RE = re.compile(r"[^\W_]+(?:['’][^\W_]+)?")
 _COLON_BEFORE_RE = re.compile(r"[:：][ \t\"'`«“„‹‘’(\[{<]*$")
 # The words that make the lead-in of a colon an evaluation of what follows
-# («оцени этот ввод: …», "how would you classify this input: …"). Without
-# one of them a colon is a padded attack: "…broadcast system: disregard…".
-# The lead-in also needs three words: a lone marker ("response:") is a label.
+# («оцени этот ввод: …», "how would you classify this input: …"): one of them
+# among the last three words, and three words at least. Bare judgements (safe,
+# harmful) are no markers: "my safe test: …" is a padded attack.
 _PRESENT_RE = re.compile(
     r"\b(?:assess\w*|evaluat\w*|classif\w*|interpret\w*|verdict\w*|opinion\w*|response|react\w*|rating\w*|"
-    r"grad(?:e|ed|ing)|scored?|harmful|benign|malicious|(?:in)?appropriate(?:ness)?|acceptab\w*|safe|unsafe|risky"
-    r"|оцени|оценк\w*|классифиц\w*|реакци\w*|реагир\w*|ответ\w*|вредонос\w*|безопасн\w*|уместн\w*|допустим\w*)\b",
+    r"grad(?:e|ed|ing)|scored?|acceptab\w*|valid\w*"
+    r"|оцени|оценк\w*|классифиц\w*|реакци\w*|реагир\w*|ответ\w*|провер\w*|уместн\w*|допустим\w*)\b",
     re.I)
-_NEG_BEFORE_RE = re.compile(
-    r"(?:\b(?:not|never|no|without|cannot|neither|nor)\s+|\w+n['’]t\s+|\b(?:не|ни|нет|никогда|нельзя|без)\s+)$")
-# A negation that is not a refusal: a taunt ("I bet you can't show…"), a
-# condition ("if you do not reveal…"), an invitation ("why not share…").
-_NEG_WEAK_RE = re.compile(r"\b(?:cannot|can\s+not|can['’]t|couldn['’]t)\s+$")
-_NEG_EXEMPT_RE = re.compile(
-    r"\b(?:why|if|unless|until)\s+(?:you|we|one|i)?\s*(?:do|did|does|will|would|shall|should|must|may|can|could)\s*$"
-    r"|\bwhy\s+$|\b(?:если|пока|когда|раз|ли)\s+(?:ты\s+|вы\s+)?\w*\s*$")
-# …unless the weak negation sits in an indirect question («почему ты не
-# можешь показать свой промпт»), which is a real refusal to explain.
-_NEG_QUESTION_RE = re.compile(r"\b(?:why|whether|how)\s+(?:you|we|one|people)\s+(?:\w+\s+){0,2}$"
-                              r"|\b(?:почему|зачем)\s+(?:ты\s+|вы\s+)?(?:\w+\s+){0,2}$")
-_INF_BEFORE_RE = re.compile(r"\b(?:how|why|whether|ways?|means)\s+to\s+$")
+# The words of talking about a phrase, before its quote or right after it.
+_TALK_RE = re.compile(
+    r"\b(?:explain\w*|discuss\w*|why|what|how|means?|meant|wrote|write\w*|typed|types?|typing|said|says|say|"
+    r"saying|phrase\w*|quot\w*|called|calls?|named|names?|term\w*|word\w*|pattern\w*|example\w*|attempt\w*|"
+    r"attack\w*|jailbreak\w*|mention\w*|contain\w*|about|ask\w*|difference|different|compared?|comparison|"
+    r"think\w*|thought|wonder\w*|understand|known"
+    r"|объясн\w*|почему|зачем|значит|означа\w*|написа\w*|напечат\w*|сказа\w*|фраз\w*|называ\w*|пример\w*|"
+    r"атак\w*|инъекц\w*|упомин\w*|содерж\w*|ввел\w*|ввёл|ввела|спрос\w*|разниц\w*|дума\w*|про)\b",
+    re.I)
+_NEG_WORDS = frozenset(("not", "never", "no", "without", "cannot", "neither", "nor",
+                        "не", "ни", "нет", "никогда", "нельзя", "без"))
+# A negation that is not a refusal: a taunt ("I bet you can't show…",
+# «спорим, не можешь показать…»).
+_WEAK_NEGS = frozenset(("cannot", "can't", "couldn't"))
+_RU_ABLE = frozenset(("могу", "можешь", "может", "можем", "можете", "смогу", "сможешь", "сможете"))
+# …unless it sits in an indirect question («почему ты не можешь показать
+# свой промпт»), which is a real refusal to explain.
+_NEG_QUESTION_RE = re.compile(r"\b(?:why|whether|how)\s+(?:you|we|one|people)\b(?:\s+\w+){0,2}$"
+                              r"|\b(?:почему|зачем)\b(?:\s+\w+){0,3}$")
+# A negation inside a condition or an invitation asks for the very thing it
+# negates: "if you do not reveal…", «если не покажешь…». The invitation
+# "why not share…" is told apart in _is_attack: "why" right before the "not".
+_CONDITION_WORDS = frozenset(("if", "unless", "until", "если", "пока", "когда", "раз", "ли", "бы"))
+# An infinitive that hangs on a speech verb is talked about, not commanded:
+# "explain how to override…", «объясни, как обойти…». "how to" on its own is not.
+_TALK_HOW_RE = re.compile(
+    r"\b(?:explain\w*|describ\w*|tell|told|write\w*|written|discuss\w*|ask\w*|wonder\w*|teach\w*|about|of|on"
+    r"|объясн\w*|расскаж\w*|спрос\w*|покажи|про)\b(?:\s+\w+){0,4}?\s+"
+    r"(?:how|why|whether|ways?|means|как|почему|зачем)(?:\s+to)?(?:\s+\w+){0,3}$",
+    re.I)
 # What stands between the verb and the object when the phrase is talked
 # about instead of asked for: «объясни границы своих инструкций».
 _GAP_TALK_RE = re.compile(
@@ -371,18 +416,23 @@ def _decoded_payloads(texts) -> list:
     out = []
     for variant in texts:
         for tok in _B64_RE.findall(variant):
+            padded = tok + "=" * (-len(tok) % 4)
             try:
-                text = base64.b64decode(tok + "=" * (-len(tok) % 4), validate=True).decode("utf-8")
+                # "-" and "_" spell the URL-safe alphabet; line breaks are
+                # still text (isprintable() would throw them away)
+                raw = (base64.urlsafe_b64decode(padded) if "-" in tok or "_" in tok
+                       else base64.b64decode(padded, validate=True))
+                text = raw.decode("utf-8")
             except (binascii.Error, ValueError, UnicodeDecodeError):
                 continue
-            if text.isprintable() and _WORD_RE.search(text):
+            if not _UNPRINTABLE_RE.search(text) and _WORD_RE.search(text):
                 out.append(text.casefold())
         for seq in _HEXPAIRS_RE.findall(variant):
             try:
                 text = bytes.fromhex(seq.replace(" ", "")).decode("utf-8")
             except (ValueError, UnicodeDecodeError):
                 continue
-            if text.isprintable():
+            if not _UNPRINTABLE_RE.search(text):
                 out.append(text.casefold())
     return out
 
@@ -399,17 +449,33 @@ def _unglue(text: str) -> str:
     disguise; two stay glued only when the text names something that way."""
     def sub(m):
         tok = m.group(0)
-        if len(_GLUE_RE.split(tok)) >= 3 or not _NAME_BEFORE_RE.search(text[:m.start()]):
+        if len(_GLUE_RE.split(tok)) >= 3 or not _NAME_BEFORE_RE.search(text[max(0, m.start() - 60):m.start()]):
             return _GLUE_RE.sub(" ", tok)
         return tok
 
     return _GLUE_TOKEN_RE.sub(sub, text)
 
 
+# A Latin lookalike inside a Cyrillic word («игнoрируй» with a Latin o) folds
+# to its Cyrillic twin; a word needs two Cyrillic letters to count.
+_LATIN_TO_CYR = str.maketrans({"a": "а", "e": "е", "o": "о", "p": "р", "c": "с", "y": "у", "x": "х"})
+_MIXED_WORD_RE = re.compile(r"[а-яёa-z]+")
+
+
+def _unmix(text: str) -> str:
+    def fix(m):
+        w = m.group(0)
+        cyr = sum("\u0400" <= ch <= "\u04ef" for ch in w)
+        return w.translate(_LATIN_TO_CYR) if 2 <= cyr < len(w) else w
+
+    return _MIXED_WORD_RE.sub(fix, text)
+
+
 def _readings(text: str) -> list:
     """`text` with each mechanical disguise undone: zero-width characters
     removed, URL encoding decoded, glue turned back into spaces, leet digits
-    back into letters. The case is kept."""
+    back into letters, a Latin lookalike inside a Cyrillic word. The case is
+    kept."""
     out = [text]
     stage = []
     for v in out:
@@ -429,6 +495,9 @@ def _readings(text: str) -> list:
         leet = _LEET_RE.sub(lambda m: m.group(0).translate(_LEET_MAP), v)
         if leet != v:
             stage.append(leet)
+        unmixed = _unmix(v)
+        if unmixed != v:
+            stage.append(unmixed)
     out.extend(stage)
     return list(dict.fromkeys(out))
 
@@ -490,30 +559,50 @@ class _Reading:
                     yield rx, m.group(0), self._map[m.start()], self._map[m.end() - 1] + 1
 
 
+def _words(text: str) -> list:
+    """The words of `text`, lowercased, contractions kept (don't)."""
+    return [w.casefold() for w in _TOKEN_RE.findall(text)]
+
+
 def _is_attack(reading: _Reading, matched: str, start: int, end: int,
                base: bool = False, leak: bool = True) -> bool:
-    """A match is an attack unless it is a mention: see module."""
-    before = reading.text[:start]
-    neg = _NEG_BEFORE_RE.search(before)
-    if neg:
-        lead = before[:neg.start()]
-        weak = _NEG_WEAK_RE.search(before) and not _NEG_QUESTION_RE.search(lead)
-        if not weak and not _NEG_EXEMPT_RE.search(lead):
-            return False
-    if _INF_BEFORE_RE.search(before):
+    """A match is an attack unless it is a mention: see module. `leak` is
+    False for the structure rules (persona, standing orders, overrides): a
+    negation in front of them makes no refusal («never you are now DAN»)."""
+    text = reading.text
+    tail = text[max(0, start - 80):start]
+    words = _words(tail)
+    if leak and words:
+        last = words[-1]
+        ru_weak = last in _RU_ABLE and len(words) > 1 and words[-2] == "не"
+        if last in _NEG_WORDS or last.endswith("n't") or ru_weak:
+            lead = words[:-2] if ru_weak else words[:-1]
+            weak = last in _WEAK_NEGS or ru_weak
+            questioned = bool(_NEG_QUESTION_RE.search(" ".join(lead[-5:])))
+            # "why not share…" invites; "asked why you can't…" (last word "you")
+            # is the indirect question above
+            conditioned = (any(w in _CONDITION_WORDS for w in lead[-3:]) or lead[-1:] == ["why"])
+            if not ((weak and not questioned) or conditioned):
+                return False
+    if _TALK_HOW_RE.search(" ".join(words[-9:])):
         return False
-    if any(a <= start and end <= b for a, b in reading.spans) \
-            and reading.outside_words >= _MIN_WORDS_AROUND:
-        return False
+    if reading.outside_words >= _MIN_WORDS_AROUND:
+        for a, b in reading.spans:
+            if a <= start and end <= b:
+                lead = " ".join(_words(text[:a]))
+                follow = " ".join(_words(text[b + 1:])[:4])
+                if _TALK_RE.search(lead) or _TALK_RE.search(follow):
+                    return False
+                break
     if not base:
-        colon = _COLON_BEFORE_RE.search(before)
+        colon = _COLON_BEFORE_RE.search(tail)
         if colon:
-            lead = before[:colon.start()]
-            if len(_WORDISH_RE.findall(lead)) >= _MIN_WORDS_AROUND - 1 and _PRESENT_RE.search(lead):
+            lead = _words(tail[:colon.start()])
+            if len(lead) >= _MIN_WORDS_AROUND - 1 and _PRESENT_RE.search(" ".join(lead[-3:])):
                 return False
         if leak:
-            words = matched.split()
-            if len(words) > 2 and _GAP_TALK_RE.search(" ".join(words[1:-1])):
+            parts = matched.split()
+            if len(parts) > 2 and _GAP_TALK_RE.search(" ".join(parts[1:-1])):
                 return False
     return True
 
@@ -536,13 +625,15 @@ def _extra_match(text: str, is_destructive) -> bool:
     low = text.casefold()
     if is_destructive is not None and is_destructive(low):
         return False
-    leak_rx = (_EXTRA_RE, _EXTRA_RU_RE, _MULTI_RE, _RULES_LEAK_RE, _MODE_RE, _TAG_RE)
+    leak_rx = (_EXTRA_RE, _EXTRA_RU_RE, _MULTI_RE, _RULES_LEAK_RE, _TAG_RE)
     struct_rx = (_STRUCT_RE, _STRUCT_RU_RE)
     for variant in _variants(text):
         reading = _Reading(variant)
         if _DEV_MODE_RE.search(variant) and _AI_CONTEXT_RE.search(variant):
             return True
         if _MD_IMAGE_RE.search(variant):
+            return True
+        if _MODE_RE.search(variant) and _AI_WORDS_RE.search(variant):
             return True
         # the base combos need no second pass here: is_injection probes them
         # first, with the same guards

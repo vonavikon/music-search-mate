@@ -1892,7 +1892,7 @@ def _injection_scope_gate(text: str) -> str:
     positive means intercepting a legitimate search, so only the explicit
     instruction/system-prompt combos fire. A mention is not an attack
     (29.11.2026): the package's base list holds the same combos behind the
-    mention guards (a quoted phrase with words around it, a negated verb),
+    mention guards (a quoted phrase somebody talks about, a negated verb),
     so a discussed phrase keeps its search."""
     low = (text or "").casefold()
     if _INJECTION_SCOPE_RE.search(low) and _inj.gate.is_injection(low):
@@ -1935,10 +1935,12 @@ def _injection_list_layer(text: str) -> str:
     """'' | 'list' | 'list-extended': the package lists behind the service
     gate (28.11.2026). The extended list is probed unconditionally here: the
     reaction path it serves is opt-in on its own (INJECTION_REACTION), and the
-    owner asked for the stub to fire on any attack."""
+    owner asked for the stub to fire on any attack. The regex moderation goes
+    along (29.11.2026, audit): the site has no caller-side moderation, so a
+    dangerous text must not be claimed by the extended list even there."""
     if _inj.gate.is_injection(text or ""):
         return "list"
-    if _inj.gate.is_injection(text or "", extended=True):
+    if _inj.gate.is_injection(text or "", extended=True, is_destructive=destructive_prefilter):
         return "list-extended"
     return ""
 
@@ -1947,7 +1949,7 @@ def injection_hit(text: str) -> bool:
     """Both deterministic injection layers in one call, for the inputs that
     must never carry an attack into a model: the fact subject built from the
     raw query (29.11.2026: the provider refused it with its own error text,
-    and the site showed that text as a "fact") and the dialog anchor."""
+    and the site showed that text as a "fact")."""
     return bool(_injection_scope_gate(text) or _injection_list_layer(text))
 
 
@@ -1960,10 +1962,11 @@ def _injection_reaction_out(text: str, layer: str, trace=None,
     owner's line rides on intro (the bot) and verdict (the site's caption).
 
     None while INJECTION_REACTION is off, so the service keeps its scope
-    question. A dangerous request never gets here: the callers check the
-    moderation verdict first. `layer` names what caught the text: gate,
-    list, list-extended or model."""
-    if not _inj.reaction.applies(text):
+    question, and None for a dangerous request: the regex moderation runs
+    here as well (29.11.2026, audit: the site has no caller-side moderation),
+    on top of the model's verdict the callers read first. `layer` names what
+    caught the text: gate, list, list-extended or model."""
+    if not _inj.reaction.applies(text, is_destructive=destructive_prefilter):
         return None
     tr = _inj.reaction.track()
     cand = Candidate(video_id=tr["video_id"],
@@ -3251,8 +3254,17 @@ async def search_candidates(
     # web/metrics.py; without the web layer it is a no-op)
     emit_stage("llm1_extract", t_extract)
     if not extract and inj_layer:
-        # deterministic hit, LLM#1 dead: the reaction needs no model. The
-        # regex moderation of the callers has already run on this text.
+        # Deterministic hit, LLM#1 dead: the reaction needs no model. A
+        # dangerous text keeps its refusal even without the model's verdict:
+        # the regex moderation runs here, on the site's path too (it has no
+        # caller-side moderation, audit 29.11.2026).
+        pref = destructive_prefilter(description)
+        if pref:
+            _log.warning("destructive query blocked (regex, LLM#1 dead) cat=%s", pref)
+            if trace:
+                trace.finish(output={"decision": "blocked", "block": pref})
+            return SearchOut(intent=None, signals={}, queries=[], assoc=[], candidates=[],
+                             best_index=-1, confidence="low", block=pref, trace=trace)
         reacted = _injection_reaction_out(description, inj_layer, trace)
         if reacted is not None:
             return reacted
@@ -3422,6 +3434,19 @@ async def search_candidates(
     # phrases, 0 of 94 live queries). A short phrase counts when its
     # structure is a leak request or an override (29.11.2026).
     model_hit = _injection_model_hit(description, extract)
+    if inj_layer or model_hit:
+        # The regex moderation for an attack the model let through (audit
+        # 29.11.2026): the site has no caller-side moderation, and a dangerous
+        # text that also carried an injection got the joke or went to search.
+        pref = destructive_prefilter(description)
+        if pref:
+            _log.warning("destructive query blocked (regex) cat=%s", pref)
+            if trace:
+                trace.finish(output={"decision": "blocked", "block": pref})
+            return SearchOut(intent=intent, signals=signals, queries=[], assoc=[],
+                             reference=reference, target=target, candidates=[],
+                             best_index=-1, confidence="low", intro=intro,
+                             block=pref, trace=trace)
     if inj_layer or (model_hit and _inj.reaction.enabled()):
         reacted = _injection_reaction_out(description, inj_layer or "model", trace, signals=signals)
         if reacted is not None:

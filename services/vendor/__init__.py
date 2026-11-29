@@ -2,4 +2,4 @@
 
 injection_reaction: vonavikon/injection-reaction, закрытый репозиторий.
 Обновляется скриптом scripts/vendor_injection_reaction.sh, хеш копии держит
-tests/test_vendored_injection_reaction.py."""
+tests/test_injection_reaction.py."""
