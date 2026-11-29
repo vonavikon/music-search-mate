@@ -51,7 +51,7 @@ pytestmark = pytest.mark.usefixtures("no_ytdlp_network")
 
 @pytest.fixture
 def surprise_route(monkeypatch):
-    """Simulate the registry wiring (the lead's line in
+    """Simulate the registry wiring (the line in
     services/pipelines/__init__.py): route() resolves every intent to ONE
     shared SurprisePipeline for the duration of the test."""
     instance = SurprisePipeline()
@@ -162,7 +162,7 @@ def test_surprise_pipeline_is_stateless():
 @pytest.mark.asyncio
 async def test_run_direct_contract():
     """SurprisePipeline.run() driven DIRECTLY through a PipelineContext
-    (routing is the lead's registry line, deliberately not tested here):
+    (routing is the registry line, deliberately not tested here):
     neighbor queries built from the hit artists, ONE candidate at
     best_index 0, confidence 'medium', the grown-from-hits verdict."""
     store = _FakeStore(hit_artists=["Kino"])

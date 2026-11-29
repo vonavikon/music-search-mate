@@ -6,7 +6,8 @@ Two independent halves, both off by default:
   reaction - the easter-egg answer (a teasing caption in the user's language,
              plus a silent animation when the service drops the asset file).
 
-Wiring in three steps (see README.md):
+Install: pip, a pinned git reference, or a vendored copy (see README.md).
+Wiring in three steps:
   1. if gate.is_injection(text) (or gate.extended_enabled() and the extended
      probe): answer with the service's own scope question instead of searching;
   2. if reaction.applies(text, is_destructive=...): swap the question for the
@@ -28,7 +29,7 @@ from .reaction import (
     web_payload,
 )
 
-__version__ = "0.3.1"
+__version__ = "0.4.0"
 __all__ = [
     "is_injection", "extended_enabled",
     "TRACK", "CAPTIONS", "WAY_ON", "answer", "applies", "caption", "track",

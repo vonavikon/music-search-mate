@@ -2,8 +2,8 @@
 
 Architecture (2026-11-14): the bot keeps writing data/meta-cache.db
 directly through its services/meta_cache.py singleton; msm-cache opens
-THE SAME file as a SECOND process so the website on the neighbor server
-(RTT ~0.6 ms) reads and writes the same entities. The services.meta_cache
+THE SAME file as a SECOND process so the website reads and writes the
+same entities. The services.meta_cache
 SINGLETON is deliberately never used here (it binds the bot DATA_DIR): this
 module owns its own aiosqlite connection and re-creates the same tables
 with CREATE TABLE IF NOT EXISTS - the DDL below is copied verbatim from
@@ -31,9 +31,9 @@ HTTP contract here is {"data": {...}}.
 Env: MSM_CACHE_TOKEN (required non-empty; an empty token refuses startup
 - fail-fast, there is deliberately NO open mode), MSM_CACHE_DB (default
 /app/data/meta-cache.db), MSM_CACHE_ART (default /app/data-mate/artstore),
-MSM_CACHE_PORT (default 8090), MSM_CACHE_HOST (default 127.0.0.1 - the
-service is loopback-only; the neighbor web server reaches it through the
-host-side tunnel), META_CACHE_TTL_DAYS (default 360, the same knob the
+MSM_CACHE_PORT, MSM_CACHE_HOST (the service binds loopback by default;
+the web server reaches it over the locally configured transport),
+META_CACHE_TTL_DAYS (default 360, the same knob the
 bot reads).
 """
 from __future__ import annotations

@@ -539,9 +539,10 @@ def _looks_like_url(text: str) -> str | None:
 
 def _url_host_allowed(url: str, allowed_hosts) -> bool:
     """SSRF filter (audit finding). yt-dlp would take any URL from the
-    message and go anywhere from the container (tgapi:8081, link-local).
+    message and go anywhere from the container (an internal service of the
+    deployment, link-local).
     Only music platforms are allowed; subdomains pass via an endswith match.
-    (2026-11-25, backlog 7) the rule itself lives in services/url_policy.py
+    (2026-11-25) the rule itself lives in services/url_policy.py
     and is the same for the site: http/https only, no userinfo, port 443
     or none, the host equal to an allowed one or its subdomain."""
     from services.url_policy import allowed_link_host
@@ -1862,7 +1863,7 @@ async def _handle_refine(update, context, comment, refine):
         if out is not None:
             await _finish_search(update, context, status, out, combined, user)
             return
-        # (2026-11-27, backlog 43) The pool path gave up (under three
+        # (2026-11-27) The pool path gave up (under three
         # candidates left, a silent model, or the rerank gate: nothing usable)
         # and the full search below runs under its own trace. Close the pool
         # trace here, otherwise it stays open in Langfuse without a decision.

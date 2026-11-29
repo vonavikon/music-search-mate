@@ -1,4 +1,4 @@
-"""Bot side of the typo rescue (wave 44, backlog 42; prod 25.11: «Musical
+"""Bot side of the typo rescue (wave 44; prod 25.11: «Musical
 otange west coast love» served Ty Dolla $ign «Or Nah»).
 
 The engine's similar pipeline (services/pipelines/_typo_rescue.py) answers a

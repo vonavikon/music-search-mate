@@ -332,7 +332,7 @@ class MediaService:
         net_args: the yt-dlp network flags to run with. None (default) is the
         shared YouTube set (_ytdlp_net_args: the cookie file and the EJS
         solver). [] is a track opened by a link to another platform (the
-        site, backlog 7): the YouTube flags never travel there.
+        site): the YouTube flags never travel there.
         info_dict comes from {id}.info.json (yt-dlp --write-info-json): artist/track/
         album/release_date/thumbnails. Note: --dump-json won't do - it implies
         simulate and no audio is created. --write-info-json writes the file on a real download."""
@@ -467,8 +467,8 @@ class MediaService:
 
         Returns {video_id, title, channel, duration, extractor, artist,
         track} or None on failure. artist and track are what the extractors
-        of other platforms fill (2026-11-25, the site's track links, backlog
-        7); for a YouTube video both are empty strings.
+        of other platforms fill (2026-11-25, the site's track links);
+        for a YouTube video both are empty strings.
         The existing download_audio then works from video_id — minimal new code.
         net_args: see download_audio ([] = a link to another platform, no
         YouTube cookie file and no EJS solver)."""

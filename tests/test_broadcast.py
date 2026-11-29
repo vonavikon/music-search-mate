@@ -72,8 +72,8 @@ def _dry(tmp_path):
         env=env, capture_output=True, text=True, check=True)
 
 
-# The sender script is private ops (not in the public mirror's include
-# list); the dry-run test runs only where the file exists.
+# The sender script is optional: the dry-run test runs only where the
+# file exists.
 pytestmark = pytest.mark.skipif(
     not (REPO / "scripts" / "broadcast.py").exists(),
     reason="scripts/broadcast.py is not shipped in the public mirror")

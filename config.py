@@ -19,8 +19,8 @@ URL_ALLOWED_HOSTS_DEFAULT = (
     "soundcloud.com", "bandcamp.com", "vk.com", "vk.ru", "vk.video",
     "music.vk.com",
 )
-# Хосты, из которых сайт открывает карточку по ссылке в поле поиска (бэклог
-# п. 7): те же площадки, кроме YouTube, его видео ходят своим путём по
+# Хосты, из которых сайт открывает карточку по ссылке в поле поиска:
+# те же площадки, кроме YouTube, его видео ходят своим путём по
 # идентификатору видео.
 LINK_HOSTS = ("soundcloud.com", "bandcamp.com", "vk.com", "vk.ru",
               "vk.video", "music.vk.com")

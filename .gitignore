@@ -15,8 +15,7 @@ tests/artifacts/
 acceptance/live-feedback/raw/
 .pytest_cache/
 
-# Security audit 2026-11-02: backups/tarballs are never committed
-# (they may contain .env secrets and a database with personal data)
+# backups
 backups/
 secrets/
 *.tar.gz
@@ -24,12 +23,11 @@ secrets/
 .zcode/
 tmp/
 
-# local dev-bot launcher secrets (2026-11-04, dev bot testing)
+# local env
 .env.dev
 .env.langfuse-dev
 
-# env-файлы с секретами на любом уровне: любое .env.* (.env.prod, .env.bak-*),
-# любой *.env (web.env, monitoring/grafana.env). Шаблоны без секретов остаются в git
+# env files at any level, except the checked-in templates
 .env.*
 !.env.example
 *.env
@@ -40,12 +38,12 @@ tmp/
 *.db-shm
 *.sqlite
 *.log
-# срезы журналов приёмки коммитятся, как и до правила *.log
+# acceptance logs stay tracked
 !acceptance/**/*.log
 
-# локальные ассистенты (как .zcode/ выше)
+# local tooling
 .claude/
 .mimosa/
 
-# web: рантайм-кеш обложек (прогревается на сервере)
+# web: runtime art cache
 web/static/artcache/

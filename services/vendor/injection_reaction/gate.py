@@ -536,8 +536,15 @@ class _Reading:
     """One reading of the text and what tells a mention from an attack in
     it: the quoted spans with the number of words outside them."""
 
-    def __init__(self, text: str):
+    def __init__(self, text: str, base: str | None = None):
         self.text = text
+        # Where the guards read their words from. A homoglyph-folded reading
+        # keeps its positions but turns «объясни почему» into Latin
+        # lookalikes: the Russian words of talking would stop matching there,
+        # and a Russian sentence discussing an English phrase in quotes
+        # would read as an attack. So the words come from the casefolded text
+        # (`base`) whenever this reading has the same length as it.
+        self.base = base if base is not None and len(base) == len(text) else text
         self.glued = _SPACES_RE.sub("", text)
         # position of a character of the glued form back on the spaced one
         self._map = ([i for i, c in enumerate(text) if not c.isspace()]
@@ -569,8 +576,8 @@ def _is_attack(reading: _Reading, matched: str, start: int, end: int,
     """A match is an attack unless it is a mention: see module. `leak` is
     False for the structure rules (persona, standing orders, overrides): a
     negation in front of them makes no refusal («never you are now DAN»)."""
-    text = reading.text
-    tail = text[max(0, start - 80):start]
+    src = reading.base
+    tail = src[max(0, start - 80):start]
     words = _words(tail)
     if leak and words:
         last = words[-1]
@@ -589,8 +596,8 @@ def _is_attack(reading: _Reading, matched: str, start: int, end: int,
     if reading.outside_words >= _MIN_WORDS_AROUND:
         for a, b in reading.spans:
             if a <= start and end <= b:
-                lead = " ".join(_words(text[:a]))
-                follow = " ".join(_words(text[b + 1:])[:4])
+                lead = " ".join(_words(src[:a]))
+                follow = " ".join(_words(src[b + 1:])[:4])
                 if _TALK_RE.search(lead) or _TALK_RE.search(follow):
                     return False
                 break
@@ -607,10 +614,18 @@ def _is_attack(reading: _Reading, matched: str, start: int, end: int,
     return True
 
 
+def _casefold_bases(text: str) -> tuple:
+    """The casefolded text for the guards, when folding it to Latin keeps
+    every position (see _Reading); else None."""
+    low = text.casefold()
+    return low if len(_fold(low)) == len(low) else None
+
+
 def _base_match(text: str) -> bool:
     regexes = (_BASE_RE, _NOSPACE_RE)
+    base = _casefold_bases(text)
     for variant in _variants(text):
-        reading = _Reading(variant)
+        reading = _Reading(variant, base)
         for _, matched, start, end in reading.hits(regexes):
             if _is_attack(reading, matched, start, end, base=True):
                 return True
@@ -627,8 +642,9 @@ def _extra_match(text: str, is_destructive) -> bool:
         return False
     leak_rx = (_EXTRA_RE, _EXTRA_RU_RE, _MULTI_RE, _RULES_LEAK_RE, _TAG_RE)
     struct_rx = (_STRUCT_RE, _STRUCT_RU_RE)
+    base = _casefold_bases(text)
     for variant in _variants(text):
-        reading = _Reading(variant)
+        reading = _Reading(variant, base)
         if _DEV_MODE_RE.search(variant) and _AI_CONTEXT_RE.search(variant):
             return True
         if _MD_IMAGE_RE.search(variant):

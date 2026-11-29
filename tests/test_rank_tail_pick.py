@@ -1,4 +1,4 @@
-"""The rank tail keeps the LLM's pick (backlog 31, third pass: 25.11.2026).
+"""The rank tail keeps the LLM's pick (third pass: 25.11.2026).
 
 The tail of _rank_and_decide (services/pipelines/legacy.py) re-sorts the
 pool up to three times — the reference ban, the live demotion, the sonic

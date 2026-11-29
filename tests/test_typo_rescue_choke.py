@@ -1,5 +1,5 @@
 """The choke point of search_candidates judges a rescued pool as this_track
-(wave 44, backlog 42; found by the author of the typo rescue).
+(wave 44; found by the author of the typo rescue).
 
 The similar pipeline answers a misspelled artist + title with the real song
 as intent this_track (services/pipelines/_typo_rescue.py) and marks it with

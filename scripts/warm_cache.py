@@ -12,7 +12,7 @@ Runs inside the bot container (env and /app/data/music-search.db present):
 
 or on a dev machine against a local DB copy:
 
-    python -m scripts.warm_cache --seed --db ~/copies/music-search.db
+    python -m scripts.warm_cache --seed --db /path/to/music-search.db
 
 Modes (composable flags, run in the order below):
   --seed    read-only pass over the bot SQLite DB (SELECTs only):

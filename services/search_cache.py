@@ -58,7 +58,7 @@ log = logging.getLogger(__name__)
 # (2026-11-18) RANK_GEN: bumped whenever a wave changes ranking/delivery
 # semantics (officials-only, variants, provenance 17.11) - old cached
 # answers must die with the same deploy that ships the new behavior.
-# (2026-11-24, backlog 31) v3: the official preference guard for «похожее»,
+# (2026-11-24) v3: the official preference guard for «похожее»,
 # the rank-tail demotion tags (ref_banned / live_demoted ride on the stored
 # candidates) and the pick that follows the LLM's own candidate (the
 # reference ban and the live demotion no longer re-point best_index by list
@@ -229,12 +229,12 @@ async def _demote_live(out) -> None:
     records. An explicitly requested live version carries is_noise=False
     and stays put.
 
-    (2026-11-24, backlog 31 review) what the rank tail demoted BY POSITION
+    (2026-11-24, review) what the rank tail demoted BY POSITION
     also includes the banned similar reference (the ref_banned tag on the
     stored candidate), whose score is untouched: a plain score sort here
     pulled it back over a freshly stored answer.
 
-    (2026-11-25, backlog 31) the rank tail now sorts by ONE key and
+    (2026-11-25) the rank tail now sorts by ONE key and
     settles the pick by rule; the replay mirrors both, so a replayed
     answer is the stored answer:
       - key (is_reference, is_live, -score): studio records, then live
@@ -282,7 +282,7 @@ async def _shift_recent(out, user_id: int | None) -> None:
     candidate with score >= _FRESH_MIN_SCORE; an honest repeat otherwise.
     this_track is exempt — an explicit track ask is an explicit wish.
 
-    (2026-11-24, backlog 31 review) a candidate the rank tail demoted by
+    (2026-11-24, review) a candidate the rank tail demoted by
     position (the banned reference, a live recording) keeps its score and
     can sit first among the fresh ones — it never takes the slot (the
     same skip as the choke point)."""

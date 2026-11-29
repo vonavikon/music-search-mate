@@ -451,7 +451,7 @@ async def _rank_and_decide(ctx: PipelineContext, f: _Fields, queries: list,
                           0 if ranked else -1)
     else:
         best_index = 0 if ranked else -1
-    # (2026-11-25, backlog 31) THE PICK IS TRACKED BY IDENTITY from here on.
+    # (2026-11-25) THE PICK IS TRACKED BY IDENTITY from here on.
     # The tail re-sorts the list up to three times (reference ban, live
     # demotion, sonic boost) and used to re-point best_index BY POSITION
     # after each sort: whenever a reference or a live video scored above
@@ -503,7 +503,7 @@ async def _rank_and_decide(ctx: PipelineContext, f: _Fields, queries: list,
         return bool(getattr(c, "is_noise", False)) and bool(
             LIVE_RE.search(c.title or "") or _is_live_channel(c.channel or ""))
 
-    # (2026-11-25, backlog 31) ONE key for every tail sort — the reference
+    # (2026-11-25) ONE key for every tail sort — the reference
     # ban, the live demotion and the sonic re-sort — so each sort preserves
     # what the ones before it ordered: studio non-references, then live
     # recordings, then the banned reference, each block by score. (Before,
@@ -547,7 +547,7 @@ async def _rank_and_decide(ctx: PipelineContext, f: _Fields, queries: list,
     if ban_applies:
         banned = sum(1 for c in ranked if _is_ref(c))
         ranked.sort(key=_tail_key)
-        # (2026-11-24, backlog 31 review) the ban works by LIST POSITION and
+        # (2026-11-24, review) the ban works by LIST POSITION and
         # leaves the score untouched: tag what it demoted, so the choke-point
         # re-sorts and the no-repeat shift keep these candidates last instead
         # of pulling them back by score.
@@ -566,7 +566,7 @@ async def _rank_and_decide(ctx: PipelineContext, f: _Fields, queries: list,
         clean = [c for c in ranked if not _live(c)]
         if clean:
             ranked.sort(key=_tail_key)
-            # (2026-11-24, backlog 31 review) same tagging as the reference
+            # (2026-11-24, review) same tagging as the reference
             # ban: the demotion is positional, the score stays.
             for c in ranked:
                 c.live_demoted = _live(c)
@@ -598,7 +598,7 @@ async def _rank_and_decide(ctx: PipelineContext, f: _Fields, queries: list,
                 c.score += _SONIC_BOOST
                 boosted += 1
         if boosted:
-            # (2026-11-25, backlog 31) the tail key of the ban and the live
+            # (2026-11-25) the tail key of the ban and the live
             # demotion: the boost may reorder the studio block (the boosted
             # neighbour takes the lead) but never lifts a live recording or
             # the reference back up. The pick is the first candidate that

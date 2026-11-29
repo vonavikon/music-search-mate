@@ -1,4 +1,4 @@
-"""Official preference for «похожее» (owner's decision 24.11.2026, backlog 31).
+"""Official preference for «похожее» (owner's decision 24.11.2026).
 
 Live case 24.11: «similar to Europa Universalis 4 Conflict in Caribbean
 Soundtrack - DejvCz» crowned «Two Steps From Hell - Heart of Courage

@@ -419,7 +419,7 @@ def test_scope_match_still_takes_the_artists_own_songs():
 
 
 def test_scope_match_side_effect_a_reversed_upload_on_a_foreign_channel():
-    """(O1, the side effect the lead asked to check) A fan upload of the
+    """(O1, a side effect worth checking) A fan upload of the
     artist's own song under a reversed title «Song - Artist» has the same
     shape as a namesake song: on a foreign channel it is no longer a match.
     On the artist's own channel the first evidence (the channel) still
@@ -754,7 +754,7 @@ def test_format_for_rank_ambiguous_word_replaces_the_scope_note():
 
 def test_the_constant_is_the_text_given_by_the_lead():
     """The engine's constant with the prod names is the given line, and the
-    dash inside it is the em dash the lead kept on purpose."""
+    dash inside it is an em dash kept on purpose."""
     rendered = _AMBIGUOUS_NOTE.format(artist="Valentino", song=_SONG)
     assert rendered == _THE_NOTE
     assert rendered.count("\u2014") == 1 and "\u2014" in rendered[15:30]

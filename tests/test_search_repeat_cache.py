@@ -369,7 +369,7 @@ async def test_guard_all_live_keeps_order(recent_deliveries):
     assert got.candidates[0].video_id == "lv1"
 
 
-# ════ replay guard: rank-tail demotion tags (2026-11-24, backlog 31 review) ════
+# ════ replay guard: rank-tail demotion tags (2026-11-24, review) ════
 # The live rank tail bans the similar reference and sinks live recordings BY
 # POSITION, scores untouched (ref_banned / live_demoted ride on the stored
 # candidate). The stored answer carries that order; the replay guards must
@@ -472,7 +472,7 @@ async def test_guard_replay_shift_never_lands_on_demoted(recent_deliveries, demo
 
 async def test_guard_replay_two_references_stay_last_and_never_take_the_shift(
         recent_deliveries):
-    """(25.11.2026, backlog 31) A stored answer as the rank tail leaves it:
+    """(25.11.2026) A stored answer as the rank tail leaves it:
     two studio records, then the live video, then TWO banned references
     that outscore everything (0.95 / 0.90). The replay's re-sort must keep
     both references last — after the live video, as the tail ordered them —
@@ -499,7 +499,7 @@ async def test_guard_replay_two_references_stay_last_and_never_take_the_shift(
 @pytest.mark.parametrize("delivered_lately", [False, True])
 async def test_guard_replay_keeps_a_live_pick_next_to_the_reference(
         recent_deliveries, delivered_lately):
-    """(25.11.2026, backlog 31) The stored answer of the escape clause: a
+    """(25.11.2026) The stored answer of the escape clause: a
     live video and the banned reference only — the rank tail answered the
     live one. On replay that pick keeps its slot: it IS live, but the only
     non-live candidate is the reference, which must never receive the pick

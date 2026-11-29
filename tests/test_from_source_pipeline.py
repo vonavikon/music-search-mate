@@ -23,7 +23,7 @@ Contract under test:
   - stateless shared instance.
 
 ROUTING: services/pipelines/__init__.py maps "from_source" to
-FromSourcePipeline (wired by the lead together with deleting the duplicate
+FromSourcePipeline (wired together with deleting the duplicate
 sonar block from LegacyPipeline.run); the route() contract lives in
 tests/test_pipelines.py. These tests run the pipeline DIRECTLY against a
 PipelineContext, the exact object route() hands it in production.

@@ -134,7 +134,7 @@ _RANK_RULES_STRICT = """- this_track: оригинал; [noise?] версии с
 # Shade of Pale») and the [neighbor?] marker legend live HERE, not in the
 # shared skeleton: the marker is rendered only for similar ranks, so the
 # other prompts must not explain it.
-# (2026-11-24, backlog 31) the first rule also carries the official-recording
+# (2026-11-24) the first rule also carries the official-recording
 # preference (ONE sentence): the ranker is told what the code guarantees —
 # official_preference_guard presses a performer's fan uploads under the
 # performer's official one when the scores are close.
@@ -306,7 +306,7 @@ class Candidate:
     # override from the sonar fact; empty unless the fact search confirmed
     # the record (the ytdlp garbage name case).
     canonical_track: str = ""
-    # (2026-11-24, backlog 31 review) rank-tail demotion tags. The reference
+    # (2026-11-24, review) rank-tail demotion tags. The reference
     # ban and the live demotion (_rank_and_decide, pipelines/legacy.py) move
     # a candidate to the tail BY LIST POSITION and leave its score untouched,
     # so any later re-sort by score would pull it back to the head. The tags
@@ -2029,7 +2029,7 @@ def _recall_expansion(target: dict) -> list[str]:
 
 def _expand_queries(queries: list[str], intent: str, target: dict) -> list[str]:
     """Base LLM queries + recall alternatives for this_track. The _MAX_QUERIES
-    limit prevents blowing up the number of yt-dlp calls (a known backlog item)."""
+    limit prevents blowing up the number of yt-dlp calls."""
     if intent != "this_track":
         return queries
     extra = _recall_expansion(target)
@@ -2043,7 +2043,7 @@ def _expand_queries(queries: list[str], intent: str, target: dict) -> list[str]:
 _NEIGHBOR_QUERIES = 3  # getSimilar neighbors added to discovery (artist names)
 
 # Owner request: instead of a single "Searching…" — a pool of lively
-# audiophile-flavored statuses (modeled on Claude Code's varied statuses).
+# audiophile-flavored statuses (a varied pool instead of one phrase).
 # A random pick per search: monotony gives away the bot, humor carries the
 # music-expert persona.
 _START_PHRASES = [
@@ -2440,7 +2440,7 @@ async def rerank_pool(description: str, bothub: BothubClient, pool: list,
     previous behavior). The reference ban works from the original search's
     raw reference field.
 
-    (2026-11-27, backlog 43) The near-zero check is _near_zero_scores, the
+    (2026-11-27) The near-zero check is _near_zero_scores, the
     threshold of the fresh-search gate (best under 0.25 AND the next three
     under 0.05), unconditional here: it does not depend on the intent or on
     a non-empty verdict, as the gate of search_candidates does. A refinement
@@ -2479,7 +2479,7 @@ async def rerank_pool(description: str, bothub: BothubClient, pool: list,
     # (2026-11-18) deterministic tie-break: equal scores order by video_id,
     # the pick no longer depends on YouTube's result order
     ranked.sort(key=lambda c: (-c.score, c.video_id))
-    # (2026-11-27, backlog 43) The same near-zero gate as the fresh search
+    # (2026-11-27) The same near-zero gate as the fresh search
     # (the choke point of search_candidates). A refinement whose whole top
     # the ranker scored near zero has nothing usable, and the tie-break
     # above then picks by video_id: prod 25.11, the repeat of «Emotional
@@ -2645,7 +2645,7 @@ def _matches_confirmed(title: str, keys: set) -> bool:
     return any(_same_record(toks, frozenset(k.split())) for k in keys if k)
 
 
-# --- official preference for «похожее» (2026-11-24, owner's decision, backlog 31) ---
+# --- official preference for «похожее» (2026-11-24, owner's decision) ---
 # Live case 24.11: «similar to Europa Universalis 4 Conflict in Caribbean
 # Soundtrack» crowned the fan edit «Two Steps From Hell - Heart of Courage
 # (Extended Version)» (channel «afrosmaximus») while the official «Two Steps
@@ -2884,7 +2884,7 @@ def _is_tail_demoted(cand) -> bool:
 
 
 def _tail_rank(cand) -> int:
-    """(2026-11-25, backlog 31) Sort rank of what the rank tail demoted BY
+    """(2026-11-25) Sort rank of what the rank tail demoted BY
     POSITION — the block order of its one tail key (is_reference,
     is_live): 0 = a studio non-reference, 1 = a live recording, 2 = the
     banned reference (a live upload of it included). Every choke-point
@@ -2919,7 +2919,7 @@ def _query_names_version(text: str) -> bool:
 
 def official_preference_guard(out: "SearchOut", intent: str | None,
                               query_text: str = "", variant: str = "") -> int:
-    """(2026-11-24, backlog 31) «Похожее» prefers the performer's ORIGINAL
+    """(2026-11-24) «Похожее» prefers the performer's ORIGINAL
     recording. Mutates `out` in place (scores, order, best_index) and
     returns the number of clamped candidates — 0 means an exact no-op.
 
@@ -3726,7 +3726,7 @@ async def search_candidates(
                                 c.score = _sc_floor
                         # (2026-11-18) deterministic tie-break: equal scores
                         # order by video_id, the pick no longer depends on
-                        # YouTube's result order. (2026-11-25, backlog 31)
+                        # YouTube's result order. (2026-11-25)
                         # what the rank tail demoted goes last (_tail_rank)
                         # — but INSIDE its block: a match of the scope
                         # artist still outranks every non-match, whatever
@@ -3805,7 +3805,7 @@ async def search_candidates(
                           "below their official upload", len(_of_demoted))
                 # (2026-11-18) deterministic tie-break: equal scores order
                 # by video_id, the pick no longer depends on YouTube's
-                # result order. (2026-11-25, backlog 31) what the rank tail
+                # result order. (2026-11-25) what the rank tail
                 # demoted stays last (_tail_rank): the banned reference or a
                 # live video keeps its raw score and must not jump to the
                 # head of the list.
@@ -3830,7 +3830,7 @@ async def search_candidates(
                                           bt_title, bt)), i)
                         out.best_index = i
 
-        # --- official preference guard (2026-11-24, backlog 31) ---
+        # --- official preference guard (2026-11-24) ---
         # «Похожее» prefers the performer's original recording: it groups by
         # PERFORMER, where the official-first guard above groups by record,
         # so a fan edit by the same performer no longer outranks the official
@@ -3947,7 +3947,7 @@ async def search_candidates(
                 # (2026-11-18) deterministic tie-break: matching uploads
                 # (all above the floors) lead; equal scores order by
                 # video_id, the pick no longer depends on YouTube's result
-                # order. (2026-11-25, backlog 31) what the rank tail demoted
+                # order. (2026-11-25) what the rank tail demoted
                 # stays last (_tail_rank): the banned reference ties with the
                 # clamped originals on score and must still end the list.
                 out.candidates.sort(key=lambda c: (_tail_rank(c), -c.score, c.video_id))
@@ -4031,7 +4031,7 @@ async def search_candidates(
                 # left in the tail). A weak fresh pick is worse than an
                 # honest repeat of the strong one (the same owner rule the
                 # all-recent branch already follows).
-                # (2026-11-24, backlog 31 review) a candidate the rank tail
+                # (2026-11-24, review) a candidate the rank tail
                 # demoted BY POSITION (the banned reference, a live recording)
                 # keeps its score, so it can be the first "fresh" candidate
                 # in the list — and must never take the slot.
