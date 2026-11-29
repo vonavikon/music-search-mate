@@ -28,19 +28,16 @@ jobs:
       - name: Tests
         run: python -m pytest tests/ --tb=short -q
 
-      # Why nobody reacted to red CI (audit 2026-11-12): no notification on
-      # failure, and deploys never looked at the tests result. This step closes
-      # the first half; the deploy-side CI gate patch lives in
-      # docs/ci-audit-2026-11-12.md (deploy workflows are owned elsewhere).
+      # A red run reaches the owner: this step sends the alert. The gate on
+      # the deploy side lives with the private deploy scripts.
       - name: Telegram alert to owner on failure
         # Public mirror (music-search-mate) has neither secret: skip there.
-        if: failure() && github.repository == 'vonavikon/music-search-bot'
+        if: failure() && github.event.repository.private
         env:
-          # Канал алертов: бот-ассистент владельца (решение 28.11.2026), секрет
-          # ставит scripts/set_alert_bot_secret.sh; пока его нет, идёт прежним ботом.
+          # Токен бота для алерта: секрет ALERT_BOT_TOKEN, пока его нет - запасной.
           TG_TOKEN: ${{ secrets.ALERT_BOT_TOKEN || secrets.MSM_DEV_BOT_TOKEN }}
           # 124882477 is the owner's personal Telegram chat id, NOT a secret.
-          TG_CHAT_ID: "124882477"
+          TG_CHAT_ID: ${{ vars.ALERT_CHAT_ID }}  # repository variable, not a secret
         run: |
           set +x  # lines below expand the bot token: never echo them
           TEXT="CI RED: ${GITHUB_REPOSITORY} run ${GITHUB_RUN_ID} on ${GITHUB_REF_NAME}: job ${GITHUB_JOB} - ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"

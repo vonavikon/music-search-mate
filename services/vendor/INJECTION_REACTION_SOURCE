@@ -1,6 +1,6 @@
 repo: vonavikon/injection-reaction
-version: 0.2.0
-commit: c75fb8b
-273201b39db0167012478765a2ce3abeab84e643199555c44dcc040588b070cc  injection_reaction/__init__.py
-a84dcd78dd1de6b124fb567e0575f3be7d9e8ea91bf45b9c54e8e70eaaf6c57a  injection_reaction/gate.py
+version: 0.3.0
+commit: d108a9c
+47ed9787218d5587f60a0f28afd3b952b2968ecc7e0c37124fe0ae075189ff91  injection_reaction/__init__.py
+25cba362b911d562477622de30dc9abac47144f51c511edb74d3c3787e1b6dd4  injection_reaction/gate.py
 cf751fd362e4bbabff91ec14d1c0cbcefce958d950e35f356d00af4f322ff3a1  injection_reaction/reaction.py

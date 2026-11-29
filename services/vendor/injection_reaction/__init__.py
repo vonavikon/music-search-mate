@@ -28,7 +28,7 @@ from .reaction import (
     web_payload,
 )
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 __all__ = [
     "is_injection", "extended_enabled",
     "TRACK", "CAPTIONS", "WAY_ON", "answer", "applies", "caption", "track",

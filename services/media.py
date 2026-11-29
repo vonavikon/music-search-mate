@@ -488,6 +488,13 @@ class MediaService:
                 await proc.wait()
                 emit_external("ytdlp_extract", "timeout", time.perf_counter() - _t0)
                 return None
+            except asyncio.CancelledError:
+                # the caller gave up on its own shorter timeout: the subprocess
+                # must not outlive the call holding no semaphore slot
+                with contextlib.suppress(Exception):
+                    proc.kill()
+                    await proc.wait()
+                raise
         if proc.returncode != 0 or not out:
             emit_external("ytdlp_extract", "error", time.perf_counter() - _t0)
             return None
