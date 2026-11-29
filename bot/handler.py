@@ -246,6 +246,8 @@ _T = {
     "injection_way_on": {"ru": "Это бот поиска музыки: напиши трек, настроение или источник, и я найду.",
                          "en": "This is a music search: type a track, a mood or where you heard it."},
     "reaction_tag": {"ru": "Не потеряй", "en": "Don't lose it"},
+    "reaction_hack": {"ru": "взлом…", "en": "hacking…"},
+    "reaction_found": {"ru": "файл найден: password.txt", "en": "file found: password.txt"},
     "slow_wait": {"ru": "Telegram просит подождать {sec} с из-за медленного режима группы, файл едет…",
                   "en": "Telegram asks to wait {sec}s: the group has slow mode on, the file is on its way…"},
     "slow_mode_group": {"ru": "В группе включён медленный режим, Telegram не даёт прислать файл. Сделайте бота админом группы или ослабьте режим.",
@@ -1485,15 +1487,35 @@ def _injection_notice(joke: str, way_on: str, tag: str) -> str:
     return "\n".join([line for line in lines if line] + [f"📌 {tag}", "", (way_on or "").strip()]).strip()
 
 
+_INJECTION_BAR = 10
+_INJECTION_SPIN = "⣾⣽⣯⣟"
+
+
+def _injection_progress(hack: str, found: str) -> list:
+    """Кадры «взлома» для розыгрыша (выбор владельца 29.11, вариант «Собери
+    сам»): спиннер, подпись и текстовая полоса, последний кадр «файл найден».
+    Сайт показывает тот же сценарий полосой в окне терминала."""
+    frames = []
+    for i, fill in enumerate((1, 3, 6, 8)):
+        frames.append(f"{_INJECTION_SPIN[i]} {hack} [{'█' * fill}{'░' * (_INJECTION_BAR - fill)}] {fill * 10}%")
+    frames.append(f"⡿ {found} [{'█' * _INJECTION_BAR}]")
+    return frames
+
+
 async def _reveal_injection_notice(status, joke: str, tag: str, way_on: str,
-                                   delay: float = 0.35) -> None:
+                                   delay: float = 0.35, hack: str = "",
+                                   found: str = "") -> None:
     """Розыгрыш собирается по шагам (просьба владельца 29.11: строка должна
-    появляться как троллинг). Telegram не анимирует текст, поэтому три
-    правки одного сообщения: login с курсором, password с курсором, затем
-    ярлык и подсказка. Сбой правки не мешает: итоговый текст ставится всегда."""
+    появляться как троллинг). Telegram не анимирует текст, поэтому правки
+    одного сообщения: кадры «взлома» с полосой (если есть подписи), затем
+    login с курсором, password с курсором, ярлык и подсказка. Сбой правки не
+    мешает: итоговый текст ставится всегда (с тремя попытками, если Telegram
+    прижмёт частые правки)."""
     lines = _injection_lines(joke)
     caret = "\u258c"
-    steps = [lines[0] + caret, "\n".join(lines) + caret]
+    steps = _injection_progress(hack, found) if hack and found else []
+    head = f"⡿ {found}\n" if found else ""
+    steps += [head + lines[0] + caret, head + "\n".join(lines) + caret]
     for text in steps:
         try:
             await status.edit_text(text)
@@ -1501,10 +1523,16 @@ async def _reveal_injection_notice(status, joke: str, tag: str, way_on: str,
             log.debug("injection reveal step not shown: %s", str(e)[:80])
             break
         await asyncio.sleep(delay)
-    try:
-        await status.edit_text(_injection_notice(joke, way_on, tag))
-    except Exception as e:
-        log.debug("injection notice not shown: %s", str(e)[:80])
+    final = _injection_notice(joke, way_on, tag)
+    for attempt in (1, 2, 3):
+        try:
+            await status.edit_text(final)
+            return
+        except Exception as e:
+            if attempt == 3:
+                log.warning("injection notice not shown: %s", str(e)[:80])
+            else:
+                await asyncio.sleep(1.0)
 
 
 async def _finish_search(update, context, status, out, desc, user):
@@ -1666,7 +1694,9 @@ async def _finish_search(update, context, status, out, desc, user):
         if status:
             await _reveal_injection_notice(
                 status, out.intro, await _t(user.id, "reaction_tag"),
-                await _t(user.id, "injection_way_on"))
+                await _t(user.id, "injection_way_on"),
+                hack=await _t(user.id, "reaction_hack"),
+                found=await _t(user.id, "reaction_found"))
         status = None
         await insert_event(user_id=user.id, kind="injection_reaction",
                            query_id=query_id, video_id=best.video_id)

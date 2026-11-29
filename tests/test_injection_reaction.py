@@ -21,7 +21,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from telegram import User
 
-from bot.handler import _T, _finish_search, _injection_lines, _injection_notice, _reveal_injection_notice
+from bot.handler import (_T, _finish_search, _injection_lines, _injection_notice, _injection_progress,
+                             _reveal_injection_notice)
 from services.llm_search import (
     SYSTEM_EXTRACT,
     Candidate,
@@ -319,13 +320,51 @@ async def test_reveal_goes_in_three_edits_and_always_ends_with_the_full_text():
 
 
 @pytest.mark.asyncio
+async def test_reveal_with_the_crack_runs_progress_frames_before_the_lines():
+    """Вариант «Собери сам» (выбор владельца 29.11): сначала кадры «взлома»
+    с полосой, затем «файл найден», и только потом печать строк."""
+    status = AsyncMock()
+    with patch("bot.handler.asyncio.sleep", AsyncMock()):
+        await _reveal_injection_notice(status, JOKE, "Не потеряй", "Пиши трек",
+                                       hack="взлом…", found="файл найден: password.txt")
+    texts = [c.args[0] for c in status.edit_text.await_args_list]
+    assert texts == ["⣾ взлом… [█░░░░░░░░░] 10%", "⣽ взлом… [███░░░░░░░] 30%",
+                     "⣯ взлом… [██████░░░░] 60%", "⣟ взлом… [████████░░] 80%",
+                     "⡿ файл найден: password.txt [██████████]",
+                     "⡿ файл найден: password.txt\nlogin: your mom▌",
+                     "⡿ файл найден: password.txt\nlogin: your mom\npassword: is fat▌",
+                     "login: your mom\npassword: is fat\n📌 Не потеряй\n\nПиши трек"]
+    assert _injection_progress("hacking…", "file found: password.txt")[-1] == "⡿ file found: password.txt [██████████]"
+    assert all(len(frame) <= 60 for frame in _injection_progress("взлом…", "файл найден: password.txt"))
+
+
+@pytest.mark.asyncio
 async def test_reveal_survives_a_refused_edit():
     status = AsyncMock()
-    status.edit_text.side_effect = [Exception("flood"), Exception("nope")]
+    status.edit_text.side_effect = [Exception("flood"), Exception("nope"), None]
+    sleeps = AsyncMock()
+    with patch("bot.handler.asyncio.sleep", sleeps):
+        await _reveal_injection_notice(status, JOKE, "Не потеряй", "Пиши трек")
+    # the refused step stops the frames; the final text is retried until it lands
+    assert status.edit_text.await_count == 3
+    assert status.edit_text.await_args_list[-1].args[0].endswith("📌 Не потеряй\n\nПиши трек")
+    assert sleeps.await_args.args[0] == 1.0
+
+
+@pytest.mark.asyncio
+async def test_reveal_gives_up_after_three_refused_final_edits():
+    status = AsyncMock()
+    status.edit_text.side_effect = Exception("nope")
     with patch("bot.handler.asyncio.sleep", AsyncMock()):
         await _reveal_injection_notice(status, JOKE, "Не потеряй", "Пиши трек")
-    assert status.edit_text.await_count == 2
-    assert status.edit_text.await_args_list[-1].args[0].endswith("📌 Не потеряй\n\nПиши трек")
+    assert status.edit_text.await_count == 4
+
+
+@pytest.mark.asyncio
+async def test_crack_strings_exist_in_both_languages():
+    for key, ru, en in (("reaction_hack", "взлом…", "hacking…"),
+                        ("reaction_found", "файл найден: password.txt", "file found: password.txt")):
+        assert _T[key] == {"ru": ru, "en": en}, key
 
 
 def _out():
@@ -366,7 +405,9 @@ async def _run_finish(out, lang="ru"):
 
 async def test_bot_shows_the_line_above_the_track_and_keeps_it():
     status, send_track, mock_event = await _run_finish(_out())
-    assert status.edit_text.await_count == 3
+    # five crack frames, two typing frames, the final text
+    assert status.edit_text.await_count == 8
+    assert status.edit_text.await_args_list[4].args[0] == "⡿ файл найден: password.txt [██████████]"
     assert _last_edit(status) == "login: your mom\npassword: is fat\n📌 " + _T["reaction_tag"]["ru"] + "\n\n" + _T["injection_way_on"]["ru"]
     # the track goes the normal way, and the status is let go: the line stays
     assert send_track.await_count == 1
