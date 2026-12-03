@@ -45,7 +45,7 @@ class Config:
     tg_api_id: int
     local_bot_api_url: str
     allowed_user_ids: tuple  # (int, ...); empty = no restrictions (personal bot: must be set)
-    bot_owner_id: int  # owner-only commands (/stats); 0 = unset (the allowlist gate stays the only check)
+    bot_owner_id: int  # owner-only commands (/stats); 0 = unset, the command is closed for everyone
     # Limits (generous for personal mode; a public deployment tightens them via env)
     search_daily_limit: int
     url_daily_limit: int

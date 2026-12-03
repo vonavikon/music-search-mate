@@ -184,17 +184,19 @@ def _denied(update: Update, context) -> bool:
 
 
 def _not_owner(update: Update, context) -> bool:
-    """Owner-only commands (/stats): BOT_OWNER_ID. Unset (0) means no extra check
-    beyond the allowlist gate, the same deliberate looseness as an empty list,
-    so test runs and old env files keep working."""
+    """Owner-only commands (/stats): only BOT_OWNER_ID passes. Unset (0) denies
+    the command to everyone: a deployment without an owner id has no admin,
+    and the usage numbers are not for the public."""
     cfg = context.bot_data.get("cfg")
     owner = getattr(cfg, "bot_owner_id", 0) or 0
-    if not owner or update.effective_user is None:
-        return False
-    if update.effective_user.id == owner:
-        return False
-    log.info("access denied: user=%s is not owner", update.effective_user.id)
-    return True
+    user = getattr(update, "effective_user", None)
+    if not owner:
+        log.info("access denied: BOT_OWNER_ID is not set")
+        return True
+    if user is None or user.id != owner:
+        log.info("access denied: user=%s is not owner", getattr(user, "id", None))
+        return True
+    return False
 
 
 # All user-facing errors and refusals are bilingual. Key -> {ru, en}; the language

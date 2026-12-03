@@ -708,13 +708,15 @@ class TestOwnerGate:
         upd_ok = SimpleNamespace(effective_user=SimpleNamespace(id=111))
         assert _not_owner(upd_ok, ctx) is False
 
-    def test_unset_owner_checks_nothing(self, fake_config):
-        """BOT_OWNER_ID=0 -> no extra check beyond the allowlist gate."""
+    def test_unset_owner_denies_everyone(self, fake_config):
+        """BOT_OWNER_ID unset: /stats is closed for every user, an ownerless
+        deployment has no admin; a message without a user is denied too."""
         from types import SimpleNamespace
         from bot.handler import _not_owner
         ctx = SimpleNamespace(bot_data={"cfg": self._cfg(fake_config, bot_owner_id=0)})
         upd = SimpleNamespace(effective_user=SimpleNamespace(id=999))
-        assert _not_owner(upd, ctx) is False
+        assert _not_owner(upd, ctx) is True
+        assert _not_owner(SimpleNamespace(effective_user=None), ctx) is True
 
     @pytest.mark.asyncio
     async def test_stats_renders_for_owner(self, fake_config):
@@ -748,6 +750,22 @@ class TestOwnerGate:
         cfg = self._cfg(fake_config, allowed_user_ids=(111, 222), bot_owner_id=111)
         reply = AsyncMock()
         upd = SimpleNamespace(effective_user=SimpleNamespace(id=222),
+                              message=SimpleNamespace(reply_text=reply))
+        ctx = SimpleNamespace(bot_data={"cfg": cfg})
+        with patch("bot.handler.get_user_lang", AsyncMock(return_value="ru")):
+            await handle_stats(upd, ctx)
+        reply.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_stats_silent_without_owner_id(self, fake_config):
+        """BOT_OWNER_ID unset: /stats is closed even for an allowlisted user;
+        the command is an admin page, and an ownerless deployment has no admin."""
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, patch
+        from bot.handler import handle_stats
+        cfg = self._cfg(fake_config, allowed_user_ids=(111,), bot_owner_id=0)
+        reply = AsyncMock()
+        upd = SimpleNamespace(effective_user=SimpleNamespace(id=111),
                               message=SimpleNamespace(reply_text=reply))
         ctx = SimpleNamespace(bot_data={"cfg": cfg})
         with patch("bot.handler.get_user_lang", AsyncMock(return_value="ru")):
