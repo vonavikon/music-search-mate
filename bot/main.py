@@ -35,10 +35,10 @@ async def post_init(app: Application) -> None:
     # Telegram command menu (the "/" button left of the input field).
     # Both languages are registered on the default scope via language_code:
     # the client picks the list by ITS interface locale. A third-locale
-    # client sees no hints (an RU/EN bot; the old behavior showed RU to
-    # everyone — deliberate change). A user who picks a language in /start
-    # gets a per-chat override (see the lang callback in bot/handler.py):
-    # the chat scope outranks the default-scope lists.
+    # client sees no hints (an RU/EN bot; deliberately no fallback list).
+    # A user who picks a language in /start gets a per-chat override (see
+    # the lang callback in bot/handler.py): the chat scope outranks the
+    # default-scope lists.
     for code in ("ru", "en"):
         try:
             await app.bot.set_my_commands(bot_commands(code), language_code=code)
@@ -47,16 +47,16 @@ async def post_init(app: Application) -> None:
     log.info("db ready")
     # plain asyncio task (not app.create_task): at post_init the application
     # is not yet running and PTB would refuse to track it; the watchdog is
-    # self-contained and outlives nothing — the loop owns it
+    # self-contained and outlives nothing: the loop owns it
     asyncio.create_task(_network_watchdog(app))
 
 
-# ---- fetcher-death watchdog (incident 08-10.11: mac twice, prod once) ----
+# ---- fetcher-death watchdog (the fetcher can die silently) ----
 # After a long enough network storm the PTB update fetcher dies SILENTLY:
 # the process lives, the log goes quiet, users get no answers until a manual
 # restart. We cannot see the fetcher task from the public API, so we act on
 # the storm itself: count fetcher/update network errors, and once the storm
-# was heavy AND the network is back (getMe answers) — restart the process
+# was heavy AND the network is back (getMe answers): restart the process
 # preemptively. Docker (restart: always) and the dev wrapper loop bring it
 # back in seconds with a clean fetcher. Exit code 70 = "infrastructure,
 # restart me", same convention as EX_SOFTWARE friends.
@@ -74,10 +74,10 @@ def _storm_restart_needed(storm: dict, get_me_ok: bool,
 
 
 # The typing loop and the status pulse are skipped by the hang detector below as
-# long-lived helpers, so the 22.11 leak stayed invisible: six _upload_action loops
-# sent upload_document every 4.5 s for a day and a half. The skip stays as it was
-# (each loop is tied to its handler and capped now), but all three kinds are
-# counted: more of them than any sane traffic means handlers are leaking them again.
+# long-lived helpers, so a leak of them stays invisible to it: _upload_action
+# loops can send upload_document every 4.5 s for as long as they live. The skip
+# stays (each loop is tied to its handler and capped), but all three kinds are
+# counted: more of them than any sane traffic means handlers are leaking them.
 _INDICATOR_LOOPS = ("_pulse", "_action_loop", "_upload_action")
 _INDICATOR_LOOPS_WARN = 12
 
@@ -93,17 +93,17 @@ def _report_indicator_loops(count: int) -> None:
 
 
 async def _network_watchdog(app: Application) -> None:
-    # black box for the silent-hang hunt (10.11): every pass snapshots the
+    # black box for the silent-hang hunt: every pass snapshots the
     # pending task set; a task PENDING for 3 consecutive passes (3+ minutes)
     # that is not a known long-lived service gets its stack logged. The
-    # timeouts alone did not catch the 23:23 hang — this names the line.
+    # timeouts alone do not catch a silent hang - this names the line.
     prev_seen: dict[int, int] = {}
     while True:
         await asyncio.sleep(60)
         try:
             get_me_ok = bool(await app.bot.get_me())
         except Exception:
-            get_me_ok = False  # network still down — weather, wait it out
+            get_me_ok = False  # network still down: weather, wait it out
         if _storm_restart_needed(_NET_STORM, get_me_ok):
             log.critical(
                 "watchdog: %d network errors in the last %.0fs and getMe "
@@ -123,7 +123,7 @@ async def _network_watchdog(app: Application) -> None:
             if _is_indicator_loop(name):
                 indicators += 1
             # NB: create_task_callback is PTB's wrapper for USER update
-            # processing — it must stay VISIBLE (the 10.11 hang lives there)
+            # processing - it must stay VISIBLE (user handlers can hang there)
             if any(s in name for s in ("_network_watchdog", "_pulse", "_action_loop",
                                         "run_forever", "network_retry_loop",
                                         "polling_action_cb", "_update_fetcher")):
@@ -140,7 +140,7 @@ async def _network_watchdog(app: Application) -> None:
 
 
 async def handle_error(update: object, context) -> None:
-    """Without an error_handler PTB swallows unhandled exceptions silently —
+    """Without an error_handler PTB swallows unhandled exceptions silently:
     the user gets no reply and the log only shows 'No error handlers'. We log
     the full traceback so every new critical failure is immediately visible
     in the logs.
@@ -154,6 +154,11 @@ async def handle_error(update: object, context) -> None:
         _NET_STORM["last_ts"] = time.time()
         log.warning("network timeout (update=%s): %s", upd_name, err)
         return
+    if isinstance(err, BadRequest):
+        # BadRequest inherits NetworkError: it is checked first, otherwise
+        # "Query is too old" and the like count as a network storm
+        log.warning("bad request (update=%s): %s", upd_name, err)
+        return
     if isinstance(err, NetworkError):  # TimedOut is already filtered out above
         _NET_STORM["count"] += 1
         _NET_STORM["last_ts"] = time.time()
@@ -163,12 +168,8 @@ async def handle_error(update: object, context) -> None:
         log.warning("telegram 429, pausing %ss (update=%s)", err.retry_after, upd_name)
         return
     if isinstance(err, Forbidden):
-        # user blocked the bot — routine situation, not an alert
+        # user blocked the bot: routine situation, not an alert
         log.info("bot blocked by user (update=%s)", upd_name)
-        return
-    if isinstance(err, BadRequest):
-        # "Query is too old" and the like — user pressed the button hours later
-        log.warning("bad request (update=%s): %s", upd_name, err)
         return
     log.error("unhandled exception (update=%s): %s",
               upd_name, err, exc_info=err)
@@ -180,8 +181,7 @@ async def post_shutdown(app: Application) -> None:
     metadata: MetadataService = app.bot_data["metadata"]
     await metadata.aclose()
     # SQLite caches hold non-daemon aiosqlite worker threads: unclosed, the
-    # process HANGS after main() returns (15:06 incident: a silent fetcher
-    # death shut the app down gracefully, the zombie process kept the
+    # process HANGS after main() returns (the zombie process keeps the
     # container "running" and the bot deaf until a manual restart). Closed
     # here, the process exits and docker's restart policy revives the bot.
     for _mod_name in ("services.meta_cache", "services.search_cache"):
@@ -208,21 +208,19 @@ def main():
                  environment=cfg.langfuse_environment)
 
     builder = Application.builder().token(cfg.bot_token)
-    # Explicit timeouts for EVERY environment (10.11 incident: a VPN flap
-    # half-closed the TCP connections and a cached-file send hung FOREVER —
-    # process alive, log clean, the track never delivered; the same silent
-    # class killed the fetcher twice). Defaults are short but not every
-    # request carried them; now they always do.
+    # Explicit timeouts for EVERY environment (a VPN flap can half-close the
+    # TCP connections and a cached-file send then hangs FOREVER: process
+    # alive, log clean, the track never delivered; the same silent class can
+    # kill the fetcher). Defaults are short but not every request carried
+    # them; now they always do.
     builder = builder.connect_timeout(10.0).read_timeout(30.0) \
                       .write_timeout(30.0).pool_timeout(10.0) \
                       .get_updates_connect_timeout(10.0) \
                       .get_updates_read_timeout(25.0) \
                       .get_updates_write_timeout(10.0)
     # local Bot API: files up to 2 GB (the standard API caps at 50 MB).
-    # PTB 22.8: media_write_timeout finally exists (in 20.7 multipart had a
-    # hardcoded 20s and builder-write had no effect) — now the 2GB upload is
-    # configurable the intended way. read 600 stays: tgapi's reply to an
-    # upload takes minutes.
+    # PTB 22.8: media_write_timeout makes the 2GB upload configurable the
+    # intended way. read 600 stays: tgapi's reply to an upload takes minutes.
     if cfg.local_bot_api_url and cfg.tg_api_id:
         builder = (
             builder
@@ -259,7 +257,7 @@ def main():
     app.add_handler(PreCheckoutQueryHandler(handle_precheckout))
     app.add_handler(MessageHandler(filters.SUCCESSFUL_PAYMENT, handle_payment))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
-    # voice/photo/sticker/video/file no longer met with silence
+    # voice/photo/sticker/video/file get an honest reply, not silence
     app.add_handler(MessageHandler(
         filters.VOICE | filters.AUDIO | filters.PHOTO | filters.VIDEO
         | filters.Sticker.ALL | filters.Document.ALL | filters.ANIMATION,
@@ -270,9 +268,8 @@ def main():
     log.info("starting music-search-bot (model=%s)", cfg.llm_model)
     # bootstrap_retries=-1 is deliberate: on a compose rebuild tgapi comes up
     # slower than the bot, and an infinite startup retry is better than an
-    # instant crash (the library default is 0 since 21.11; requirements.txt
-    # pins python-telegram-bot 22.8, so without this argument the bot would
-    # crash at startup).
+    # instant crash (the library default is 0, so without this argument the
+    # bot crashes at startup).
     app.run_polling(bootstrap_retries=-1,
                     allowed_updates=["message", "callback_query", "pre_checkout_query"])
 

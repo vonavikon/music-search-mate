@@ -1,13 +1,14 @@
-"""Bot side of the typo rescue (wave 44; prod 25.11: «Musical
-otange west coast love» served Ty Dolla $ign «Or Nah»).
+"""Bot side of the typo rescue (a misspelled query such as «Musical
+otange west coast love» is answered with the real song, not with the
+Ty Dolla $ign «Or Nah» it used to get).
 
 The engine's similar pipeline (services/pipelines/_typo_rescue.py) answers a
 misspelled artist + title with the real song as intent this_track and marks
 the result: signals["typo_rescue"] = {typed_artist, artist, track}. The
 marker changes nothing in the handler's delivery decision: the rescue is an
-exact-track find and goes down the main path (owner decision 2026-11-01: one
-result, delivered with the download). The marker is stored with the query,
-so the hit-rate of rescues can be read later.
+exact-track find and goes down the main path (one result, delivered with
+the download). The marker is stored with the query, so the hit-rate of
+rescues can be read later.
 
 Driver pattern follows tests/test_handler_artist_scope.py (MagicMock/AsyncMock
 over real dicts; conftest isolation applies automatically).

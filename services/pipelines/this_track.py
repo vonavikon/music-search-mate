@@ -1,28 +1,26 @@
-"""This-track pipeline: the intent-specific tail for intent="this_track"
-(Stage 1 of the pipeline refactor).
+"""This-track pipeline: the intent-specific tail for intent="this_track".
 
 Composes the shared legacy stages (module-level helpers in legacy.py) and
-adds two product features on top:
+adds these product features on top:
 
-1. CONFIDENT-MATCH SHORTCUT (skips LLM#2). Prod case: an exact target
-   ("Depeche Mode — Enjoy the Silence") makes the rank call redundant when
+1. CONFIDENT-MATCH SHORTCUT (skips LLM#2). An exact target
+   ("Depeche Mode - Enjoy the Silence") makes the rank call redundant when
    fuzzy matching already picks one candidate decisively. After candidate
    filtering, every filtered candidate is fuzzy-scored against the target;
    a best score >= FUZZY_SHORTCUT_MIN with a clear gap to the runner-up (a
    DIFFERENT track_key, the same dedup logic the ambiguity check uses)
-   builds the SearchOut directly — no rank call, no rank latency (7-20s).
+   builds the SearchOut directly: no rank call, no rank latency (7-20 s).
 
-2. SUPERLATIVE FACT-RESOLVE + FACT-CHECK. Prod case: the query "депеш мод
-   самый первый их трек" (RU: "depeche mode their very first track") -
-   the artist is named, the track is a discography FACT the LLM
-   memory gets wrong. One sonar-ground question resolves the concrete track
-   into the target BEFORE query expansion, so discovery and matching target
-   it. When LLM#1 already filled target.track, the same question FACT-CHECKS
-   that fill (bake-off t4): sonar's confident different track wins, a sonar
-   miss keeps the LLM fill.
+2. SUPERLATIVE FACT-RESOLVE + FACT-CHECK. A query such as "depeche mode
+   their very first track" names the artist and asks for a discography
+   FACT the LLM memory gets wrong. One sonar-ground question resolves the
+   concrete track into the target BEFORE query expansion, so discovery and
+   matching target it. When LLM#1 already filled target.track, the same
+   question FACT-CHECKS that fill: sonar's confident different track wins,
+   a sonar miss keeps the LLM fill.
 
-3. ARTIST RECOVERY FROM THE TRACK STRING (skips LLM#2). Prod case:
-   "Deoche mode" — LLM#1 extracts target {artist: None, track: "Deoche
+3. ARTIST RECOVERY FROM THE TRACK STRING (skips LLM#2). A typo such as
+   "Deoche mode": LLM#1 extracts target {artist: None, track: "Deoche
    mode"} (the whole query lands in the track field), the confident-match
    shortcut above requires BOTH fields, never fires, and the flow degrades
    to low-match ranking. When the artist is empty but the track string is
@@ -30,13 +28,13 @@ adds two product features on top:
    confidently fuzzy-matches it recovers the artist and fires the same
    shortcut path with the verdict "Channel - Title" (see _artist_recovery).
 
-4. YT-SUGGEST QUERY NORMALIZATION (B3, research П2). YouTube's keyless
+4. YT-SUGGEST QUERY NORMALIZATION. YouTube's keyless
    search-suggest endpoint returns canonical spellings for mangled queries
    («deoche mode» -> «depeche mode»). Before query expansion the target's
    artist/track strings are asked for suggestions once; when a suggestion
    near-matches the raw primary query but spells it differently, the top-2
    canonical spellings join the search pool as EXTRA queries right after
-   the primary — canonical queries surface the official uploads the LLM's
+   the primary: canonical queries surface the official uploads the LLM's
    mangled target missed, and the artist-recovery/shortcut gates decide on
    the wider pool exactly as before (see _suggest_widen + services/suggest).
 
@@ -73,23 +71,24 @@ _log = logging.getLogger("bot.llm_search")
 # accumulates.
 FUZZY_SHORTCUT_MIN = 0.80
 
-# YT-suggest gate (B3): a suggestion must fuzzy-match the raw primary query
+# YT-suggest gate: a suggestion must fuzzy-match the raw primary query
 # at least this well to count as a canonical RE-SPELLING of it (lower would
 # feed unrelated popular queries into the pool), and the top _SUGGEST_EXTRA_N
 # differing spellings join the pool as extra search queries.
 _SUGGEST_SIM_MIN = 0.60
 _SUGGEST_EXTRA_N = 2
 
-# (2026-11-27, «valentino») Неоднозначный режим (одно слово это и исполнитель,
-# и название чужой песни) включается только для исполнителя, который НЕ
-# всемирно известен. Набрав «rush», «kiss» или «genesis», человек ищет группу,
-# а чужая песня с таким названием («Ayra Starr - Rush») просто стоит вверху
-# пула по просмотрам: такие ложные срабатывания перечислило ревью 27.11.
-# Мера известности: слушатели Last.fm (artist.getInfo, stats.listeners).
-# Замеры Last.fm 27.11: Valentino 110642; Rush 1886297; Genesis 2119568;
+# The ambiguous mode (one word is both an artist and
+# the title of a song by another artist) turns on only for an artist who
+# is NOT known worldwide. Typing «rush», «kiss» or «genesis», a person
+# looks for the band, and a song of another artist with that title
+# («Ayra Starr - Rush») stands at the top of the pool by views.
+# The measure of fame: the listeners of Last.fm (artist.getInfo, stats.listeners).
+# Last.fm measurements: Valentino 110642; Rush 1886297; Genesis 2119568;
 # Kiss 3366182; Ghost 1744446; Poison 1250957; Future 3406631; Leningrad
-# 97567; Valentino Khan 251028; 24kGoldn 1279567. Порог 500000 делит их с
-# запасом: ниже Valentino, Leningrad и Valentino Khan, выше остальные семь.
+# 97567; Valentino Khan 251028; 24kGoldn 1279567. The threshold of 500000
+# divides them with a margin: below Valentino, Leningrad and Valentino Khan,
+# above the other seven.
 _AMBIGUOUS_FAME_LISTENERS = 500_000
 
 # Superlative / discography-fact markers (RU+EN) that turn an artist-only
@@ -146,7 +145,7 @@ def _track_key_of(c: dict) -> str:
 
 
 class ThisTrackPipeline(SearchPipeline):
-    """Stage-1 pipeline for intent="this_track": the legacy stages plus the
+    """Pipeline for intent="this_track": the legacy stages plus the
     confident-match shortcut, the artist-recovery shortcut and the
     superlative fact-resolve."""
 
@@ -169,13 +168,13 @@ class ThisTrackPipeline(SearchPipeline):
 
         # --- superlative fact-resolve (before query expansion). The artist
         # is named but the track is a discography fact ("their first single")
-        # — LLM memory lies here, one web-grounded sonar question doesn't.
+        # - LLM memory lies here, one web-grounded sonar question doesn't.
         # The question asks for exactly the fact the marker names (debut /
-        # last / most famous — a mismatched question resolves the WRONG fact
+        # last / most famous - a mismatched question resolves the WRONG fact
         # into target). The resolved track fills target BEFORE
         # _expand_queries, so the recall phrases and the rank target the
         # concrete track. When LLM#1 already filled target.track the sonar
-        # answer doubles as a FACT-CHECK of that fill (bake-off t4: the
+        # answer doubles as a FACT-CHECK of that fill (the
         # fuzzy shortcut used to fire on the LLM's own unverified fill):
         # sonar wins on a confident DIFFERENT track, the LLM fill survives a
         # sonar miss, agreement changes nothing. Sonar is respected exactly
@@ -219,20 +218,21 @@ class ThisTrackPipeline(SearchPipeline):
                 _log.info("superlative: sonar miss, keeping llm fill %r",
                           f"{tgt_artist} - {tgt_track}")
 
-        # --- yt-suggest query normalization (B3, before query expansion):
+        # --- yt-suggest query normalization (before query expansion):
         # canonical spellings of the mangled target strings join the pool as
         # extra queries so discovery surfaces the official uploads the LLM's
         # target missed. Fail-soft: a suggest outage changes nothing here. ---
         queries = await self._suggest_widen(queries, target)
 
-        # Recall expansion with the (possibly now concrete) target — before the YouTube call.
+        # Recall expansion with the (possibly now concrete) target - before the YouTube call.
         queries = _expand_queries(queries, f.intent, target)
 
-        # (2026-11-27, живая приёмка «valentino») Само слово всегда ищется:
-        # LLM#1 не всегда кладёт голое слово в запросы (два раза из пяти 27.11),
-        # и песня «24kGoldn - Valentino» не попадала в пул. Условия те же, при
-        # которых возможен неоднозначный режим (см. ниже), поэтому решение
-        # теперь принимается по пулу, где песня точно есть.
+        # The word itself is always searched:
+        # LLM#1 does not always put the bare word into the queries (two times
+        # out of five), and the song carrying that title may not get into
+        # the pool. The conditions are the same under which the ambiguous mode
+        # is possible (see below), so the decision is taken on the pool
+        # where the song certainly is.
         queries = self._word_first(queries, ctx.description or "", target)
 
         # steps 3-4.5: the shared discovery/filter stages.
@@ -245,17 +245,17 @@ class ThisTrackPipeline(SearchPipeline):
             metadata_svc=ctx.metadata_svc, on_progress=ctx.on_progress, trace=ctx.trace)
         t_filter = time.perf_counter() - ctx.t_start
 
-        # (2026-11-27, «valentino») Одно слово это и исполнитель, и название
-        # чужой песни. Без track в target это режим «только песни
-        # исполнителя», и модель обнуляла нужную песню (на проде 26.11 песню
-        # 24kGoldn с таким названием). Область исполнителя снимается, выбор
-        # отдаётся модели: ранжирование получает signals без scope_artist и с
-        # ambiguous_word. Решение владельца, вариант А.
-        # Режим включается только для исполнителя, который НЕ всемирно известен
-        # (_AMBIGUOUS_FAME_LISTENERS): для «rush» или «kiss» человек ищет
-        # группу, и остаётся прежнее поведение. Числа слушателей может не
-        # быть (нет службы метаданных, промах, сбой): тогда тоже прежнее
-        # поведение.
+        # One word is both an artist and the title of
+        # a song by another artist. Without track in target this is the "songs of
+        # the artist only" mode, and the model can zero the needed song (a song
+        # of another artist with that title). The artist scope is lifted, the
+        # choice goes to the model: the ranking gets signals without
+        # scope_artist and with ambiguous_word.
+        # The mode turns on only for an artist who is NOT known worldwide
+        # (_AMBIGUOUS_FAME_LISTENERS): for «rush» or «kiss» the person looks
+        # for the band, and the usual behavior stays. The listener count may
+        # be missing (no metadata service, a miss, a failure): then the usual
+        # behavior too.
         if (_normalize_intent(f.intent) == "this_track"
                 and not (target.get("track") or "").strip()):
             ambiguous = _same_named_song(
@@ -277,7 +277,7 @@ class ThisTrackPipeline(SearchPipeline):
                     _log.info("ambiguous word: %r is both artist and song (%s) -> ranker chooses",
                               ambiguous["word"], ambiguous["song"])
                     if ctx.trace:
-                        # метка пути рядом с меткой интента, как у shortcut
+                        # the path label next to the intent label, as for the shortcut
                         ctx.trace.tag(["ambiguous-word"])
 
         # --- confident-match shortcut: right before the LLM#2 rank call ---
@@ -312,14 +312,14 @@ class ThisTrackPipeline(SearchPipeline):
                 verdict=self._recovery_verdict(
                     channel_artist, filtered[best_index].get("title") or ""))
 
-        # Shortcut conditions failed — the regular legacy rank tail, unchanged.
+        # Shortcut conditions failed - the regular legacy rank tail, unchanged.
         ref_resolved = {"artist": "", "track": "", "source": "llm", "neighbors": []}
         return await _rank_and_decide(ctx, f, queries, filtered, enriched, ref_resolved,
                                       len(raw), t_search, t_filter)
 
     @staticmethod
     def _word_first(queries: list[str], description: str, target: dict) -> list[str]:
-        """(2026-11-27, live acceptance of «valentino») The query word itself
+        """The query word itself
         goes first when the search may turn ambiguous: the query is exactly
         one word, the word IS the target artist (by key), the target has no
         track, and none of the queries is that word (any spelling, by key).
@@ -327,7 +327,7 @@ class ThisTrackPipeline(SearchPipeline):
         live runs), and the song «24kGoldn - Valentino» then stayed out of
         the pool. Returns the unchanged list in every other case.
 
-        What the insertion costs (O4 of the review): the list is trimmed to
+        What the insertion costs: the list is trimmed to
         _MAX_QUERIES, but that is not what matters. search_metadata
         dispatches the queries through a sliding window of three and starts
         no new ones once the pool of 48 unique results is full (twenty
@@ -353,7 +353,7 @@ class ThisTrackPipeline(SearchPipeline):
 
     @staticmethod
     async def _artist_listeners(ctx: PipelineContext, artist: str) -> int | None:
-        """(2026-11-27, «valentino») Last.fm listeners of the scope artist,
+        """Last.fm listeners of the scope artist,
         the fame measure of the ambiguous mode. None means «not known»: no
         metadata service (the previous behavior), a miss, zero, or any
         failure of the auxiliary layer, which must never break the search."""
@@ -365,9 +365,9 @@ class ThisTrackPipeline(SearchPipeline):
         except Exception:  # noqa: BLE001 - auxiliary layer, fail-soft
             _log.debug("artist listeners unavailable for %r", artist, exc_info=True)
             return None
-        # (2026-11-27, О5) Ноль (и любое не число) значат «не знаем»: у
-        # артиста без слушателей известность не измерена, включать на таком
-        # числе неоднозначный режим нельзя.
+        # Zero (and any non-number) means "we do not know": for an
+        # artist without listeners the fame is not measured, the ambiguous
+        # mode must not turn on by such a number.
         if type(listeners) is int and listeners > 0:
             return listeners
         return None
@@ -376,12 +376,12 @@ class ThisTrackPipeline(SearchPipeline):
         """Widen the search pool with canonical spellings from YouTube's
         search-suggest (services/suggest.yt_suggest), BEFORE query expansion.
         Returns the (possibly extended) query list; NEVER raises and never
-        reorders — extras land right after the primary query, ahead of the
+        reorders - extras land right after the primary query, ahead of the
         recall expansion, so the _MAX_QUERIES cap trims the broad tail first.
 
         Gate: only when a suggestion fuzzy-matches the raw primary query
         (>= _SUGGEST_SIM_MIN) yet SPELLS it differently (normalized compare)
-        — i.e. suggest understood the query and offers a canonical re-spelling
+        - i.e. suggest understood the query and offers a canonical re-spelling
         («deoche mode» -> «depeche mode»). Already-canonical queries get
         nothing (the top suggestion equals the query), unrelated suggestions
         get nothing (similarity under the gate). The fuzzy/shortcut gates
@@ -427,11 +427,11 @@ class ThisTrackPipeline(SearchPipeline):
         """Fuzzy shortcut decision. Returns (best_index, best_score,
         pair_scores) when the match is confident enough to skip LLM#2, else
         None (pair_scores: the pair_match of every filtered candidate, in
-        filtered order — feeds Candidate.score in the shortcut output).
+        filtered order - feeds Candidate.score in the shortcut output).
 
         Fires when the best fuzzy pair_match >= FUZZY_SHORTCUT_MIN AND the
         best candidate is not noise-flagged (is_noise) AND the gap to the
-        best DIFFERENT-track_key candidate (match_score.track_key —
+        best DIFFERENT-track_key candidate (match_score.track_key -
         duplicate uploads of the same song don't count, the same dedup
         logic is_ambiguous uses) >= AMBIGUITY_GAP. Near-equal different
         tracks (two versions of the same title) and noisy bests (tribute
@@ -457,7 +457,7 @@ class ThisTrackPipeline(SearchPipeline):
         # a tribute channel) can fuzzy-match the target almost perfectly and
         # be the pool's best when the official upload is missing. A noisy
         # best must never be delivered as the original with confidence high
-        # — fall through to the LLM#2 rank path, which ranks [noise?]
+        # - fall through to the LLM#2 rank path, which ranks [noise?]
         # versions down.
         if filtered[best_index].get("is_noise"):
             return None
@@ -473,19 +473,19 @@ class ThisTrackPipeline(SearchPipeline):
         (best_index, best_score, pair_scores) when the artist can be
         recovered from the track string confidently enough to skip LLM#2,
         else None (pair_scores: pair_match of every filtered candidate, in
-        filtered order — feeds Candidate.score in the shortcut output).
+        filtered order - feeds Candidate.score in the shortcut output).
 
         Known LLM#1 gap (prod: «Deoche mode»): the whole query lands in
         target.track and target.artist stays empty, so _confident_match
         (which requires both fields) never fires. Here the track string is
         treated as the full query: every filtered candidate is scored with
-        pair_match(channel, title, track_str, track_str) — the artist side
+        pair_match(channel, title, track_str, track_str) - the artist side
         of the pair IS the track string, so the right candidate's channel
         (the recovered artist) carries the score. Fires when:
           - the best pair's channel fuzzy-matches the track string at the
             usual shortcut confidence: artist_match >= FUZZY_SHORTCUT_MIN
             ("Depeche Mode" vs "Deoche mode" = 0.87; a tribute channel 0.56).
-            The channel IS the recovered artist — this, not the blended
+            The channel IS the recovered artist - this, not the blended
             pair, is the recovery's confidence signal;
           - the best pair clears fuzzy.WRONG_ARTIST_CAP (fuzzy's own
             "clearly wrong pairing" bar): the title side is at least
@@ -542,7 +542,7 @@ class ThisTrackPipeline(SearchPipeline):
         of YouTube junk and of a leading artist run, so "Depeche Mode -
         Enjoy the Silence (Official Video)" on channel "Depeche Mode" gives
         "Depeche Mode - Enjoy the Silence". Case is preserved
-        (fuzzy.clean_title lowercases — right for scoring, wrong for a
+        (fuzzy.clean_title lowercases - right for scoring, wrong for a
         user-facing line), so this reuses fuzzy's junk regexes directly
         instead of clean_title."""
         from services import fuzzy
@@ -564,7 +564,7 @@ class ThisTrackPipeline(SearchPipeline):
                       best_index: int, pair_scores: list, trace,
                       verdict: str | None = None) -> "SearchOut":
         """SearchOut for the shortcut: candidates from the filtered list
-        (fuzzy score in .score — the score that decided the pick), match
+        (fuzzy score in .score - the score that decided the pick), match
         fields exactly as the rank tail sets them, confidence high, verdict
         one clean line from the matched target. `verdict` overrides the
         default "{artist} - {track}" line (the artist-recovery pass builds
@@ -587,8 +587,8 @@ class ThisTrackPipeline(SearchPipeline):
             cand.match_score = s.score
             cand.match_reasons = "; ".join(s.reasons)
             cands.append(cand)
-        # Wave2 w3 (judge PARTIAL): the verdict must describe the DELIVERED
-        # upload, not the LLM target — the shortcut matched a plain take
+        # The verdict must describe the DELIVERED
+        # upload, not the LLM target - the shortcut matched a plain take
         # while the target named a remix, and the card's explanation and the
         # delivered file diverged. Built from the best candidate's own
         # title (same cleaning as the recovery verdict), artist from the

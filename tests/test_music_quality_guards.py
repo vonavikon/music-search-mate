@@ -1,13 +1,13 @@
-"""Quality guards for the F1 incident fixes (2026-11-14).
+"""Quality guards of the search pipeline.
 
-Three prod defects (13-14.11, «F1 The Movie» search) and their guards:
-  A. the official «F1® The Movie | Main Trailer» (Warner Bros.) reached the
+Three wrong results they prevent, one guard per part:
+  A. the official «F1® The Movie | Main Trailer» (Warner Bros.) in the
      top-3 preview -> trailer/studio guard in _filter_candidates;
   B. the fan cut «Sonny Hayes - Lose My Mind» (character name, channel
-     F4STR) outranked the official Don Toliver upload -> official-first
+     F4STR) above the official Don Toliver upload -> official-first
      guard at the search_candidates choke point;
-  C. the circular-clarify sanitizer repeated the SAME scene question three
-     times -> restart_streak-varied wording.
+  C. the circular-clarify sanitizer repeating the SAME scene question
+     three times -> restart_streak-varied wording.
 
 Conventions mirror tests/test_llm_search.py: BothubClient.chat_json mocked
 with side_effect (extract + rank dicts, already parsed), search_metadata
@@ -38,7 +38,7 @@ def _c(vid, title, channel, duration=240, views=100000):
 
 
 def _extract(intent="from_source", language="ru"):
-    """LLM#1 extract — an already parsed dict (chat_json contract)."""
+    """LLM#1 extract - an already parsed dict (chat_json contract)."""
     return {
         "intro": "Ищем...",
         "intent": intent,
@@ -52,7 +52,7 @@ def _extract(intent="from_source", language="ru"):
 
 
 def _rank(scored, best_index=0, need_clarify=False, clarify=""):
-    """LLM#2 rank — scored is [(video_id, score), ...]."""
+    """LLM#2 rank - scored is [(video_id, score), ...]."""
     return {
         "ranked": [{"video_id": vid, "score": sc, "rationale": "ok"}
                    for vid, sc in scored],
@@ -67,8 +67,8 @@ def _rank(scored, best_index=0, need_clarify=False, clarify=""):
 _CIRCULAR_ASK = "Уточните исполнителя или название трека"
 
 # A minimal non-empty pool: with an empty one the pipeline never reaches
-# LLM#2 and the choke point's f3 branch swaps in its own clarify, bypassing
-# the sanitizer under test.
+# LLM#2 and the choke point's empty-result branch swaps in its own clarify,
+# bypassing the sanitizer under test.
 _POOL = [_c("v1", "Lose My Mind", "Don Toliver - Topic", 210, 50_000_000)]
 
 # The sanitizer's two wordings (part C): streak 0 keeps the original scene
@@ -81,7 +81,7 @@ _B_EN = "Describe the scene in more detail"
 # ════ part A: trailer / film-studio guard ════
 
 def test_trailer_guard_drops_incident_trailers():
-    """(2026-11-14, F1 incident A) The hostile battery: every trailer
+    """The hostile battery: every trailer
     titling and studio upload is dropped from the raw pool."""
     hostile = [
         _c("t1", "F1® The Movie | Main Trailer", "Warner Bros."),
@@ -101,9 +101,9 @@ def test_trailer_guard_drops_incident_trailers():
 
 
 def test_trailer_guard_keeps_music_false_positives():
-    """(2026-11-14, F1 incident A) The false-positive battery: a lone
-    «trailer»/«teaser» in the left part or a song tag is NOT trailer
-    titling; «Official» in a music title is not a trailer marker."""
+    """The false-positive battery: a lone «trailer»/«teaser» in the left
+    part or a song tag is NOT trailer titling; «Official» in a music
+    title is not a trailer marker."""
     legit = [
         _c("f1", "Trailer Choirs - Rockin' The Beer Gut", "Trailer Choirs"),
         _c("f2", "Foo Fighters - The Sky Is A Neighborhood (Official Music Video)",
@@ -128,13 +128,13 @@ def test_studio_channel_pattern(channel):
 
 
 def test_bare_a24_channel_is_not_a_studio_drop():
-    """Bare «A24» is deliberately too wide — only «A24 Films» counts."""
+    """Bare «A24» is deliberately too wide - only «A24 Films» counts."""
     assert not _is_trailer_or_studio(_c("s", "Some Ballad", "A24"))
 
 
 def test_trailer_guard_drops_but_keeps_neighbours_in_pool():
     """The guard cuts only the trailers; the music around them survives
-    (the incident pool must still deliver the actual song)."""
+    (a mixed pool must still deliver the actual song)."""
     pool = [
         _c("t", "F1® The Movie | Main Trailer", "Warner Bros."),
         _c("m", "Sonny Hayes - Lose My Mind", "F4STR"),
@@ -158,7 +158,7 @@ def test_is_official_upload_criteria():
 
 
 async def test_official_first_demotes_fan_cut_below_official(bothub_client):
-    """(2026-11-14, F1 incident B) The exact prod pair: the fan cut
+    """The base case: the fan cut
     «Sonny Hayes - Lose My Mind» at 0.9 over the official Don Toliver
     upload at 0.5 -> the official heads the list, the fan is clamped to
     0.45, best_index follows the official. The official side is detected
@@ -221,9 +221,9 @@ async def test_official_first_topic_channel_end_to_end(bothub_client):
 
 async def test_official_first_fan_only_pool_unchanged(bothub_client):
     """No official upload in the RECORD GROUP -> the guard is a no-op.
-    (2026-11-16) an official of ANOTHER record rides along: the
-    officials-only delivery gate (from_source) needs one official in the
-    pool to let the fan-only group stand - exactly this no-op case."""
+    An official of ANOTHER record rides along: the officials-only
+    delivery gate (from_source) needs one official in the pool to let
+    the fan-only group stand - exactly this no-op case."""
     entries = [
         _c("fan1", "Sonny Hayes - Lose My Mind", "F4STR", 230, 900000),
         _c("fan2", "Lose My Mind (From F1® The Movie)", "F1 Soundtracks", 210, 5000),
@@ -266,7 +266,7 @@ async def test_official_first_official_only_pool_unchanged(bothub_client):
 
 async def test_clarify_sanitizer_streak0_keeps_scene_question(bothub_client):
     """Streak 0: the circular artist/title ask is replaced with the
-    ORIGINAL scene question (unchanged behavior)."""
+    ORIGINAL scene question."""
     with patch.object(bothub_client, "chat_json") as mock_chat:
         mock_chat.side_effect = [
             _extract(intent="from_source"),
@@ -281,8 +281,8 @@ async def test_clarify_sanitizer_streak0_keeps_scene_question(bothub_client):
 
 
 async def test_clarify_sanitizer_streak1_switches_to_detailed_ru(bothub_client):
-    """(2026-11-14, F1 incident C) Streak 1: the SAME ask must not repeat —
-    the wording escalates to the detailed scene + lyrics question (RU)."""
+    """Streak 1: the SAME ask must not repeat: the wording escalates to the
+    detailed scene + lyrics question (RU)."""
     with patch.object(bothub_client, "chat_json") as mock_chat:
         mock_chat.side_effect = [
             _extract(intent="from_source"),
@@ -333,14 +333,14 @@ async def test_clarify_sanitizer_this_track_not_replaced(bothub_client):
     assert out.clarify_question == _CIRCULAR_ASK
 
 
-# ════ part D: deterministic tie-break in the guard re-sorts (18.11) ════
+# ════ part D: deterministic tie-break in the guard re-sorts ════
 
 async def test_official_first_equal_demoted_scores_tiebreak(bothub_client):
-    """(2026-11-18, 18.11 acceptance) Two fan cuts of one record BOTH score
-    above the official and clamp to the SAME 0.45: the guard's re-sort
-    orders the equal-score tie by video_id, so the final order is identical
-    whichever fan YouTube listed first (Python's stable sort used to keep
-    the input order, making the pick depend on the result order)."""
+    """Two fan cuts of one record BOTH score above the official and clamp
+    to the SAME 0.45: the guard's re-sort orders the equal-score tie by
+    video_id, so the final order is identical whichever fan YouTube
+    listed first (Python's stable sort used to keep the input order,
+    making the pick depend on the result order)."""
     entries = [
         _c("fanB", "Sonny Hayes - Lose My Mind", "F4STR", 230, 900000),
         _c("fanA", "Sonny Hayes - Lose My Mind (Fan Cut)", "F1 Edits",

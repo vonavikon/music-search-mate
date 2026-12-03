@@ -1,14 +1,14 @@
-"""YouTube search-suggest query normalization (research card П2, B3).
+"""YouTube search-suggest query normalization.
 
 YouTube's public search-suggest endpoint
 (https://suggestqueries.google.com/complete/search?client=firefox&ds=yt&q=...)
 is keyless and returns canonical spellings for mangled queries: «deoche mode»
 -> «depeche mode». Used as a QUERY NORMALIZER feeding canonical spellings
-into the this_track search pool BEFORE the fuzzy gates — the suggestions only
+into the this_track search pool BEFORE the fuzzy gates - the suggestions only
 widen the pool, the gates still decide.
 
 Fail-soft by contract: ANY error (network, timeout, malformed payload) logs
-at debug and returns [] — a suggest outage must never break a search. One
+at debug and returns [] - a suggest outage must never break a search. One
 call per search, sequential with the rest of the pipeline, under a hard
 timeout ceiling.
 
@@ -30,7 +30,7 @@ _CACHE_CAP = 64    # max cached queries (oldest evicted)
 
 # Tiny in-process TTL cache. The pipelines are stateless shared instances, so
 # the cache lives at module level; repeated identical queries in a session
-# must not re-hit Google. Failures cache too ([] for the same TTL) — a down
+# must not re-hit Google. Failures cache too ([] for the same TTL) - a down
 # suggest service must not be re-queried on every search. OrderedDict gives
 # LRU behavior: hit -> move_to_end, insert -> evict oldest past the cap.
 _CACHE: OrderedDict[str, tuple[float, list[str]]] = OrderedDict()
@@ -94,7 +94,7 @@ async def _fetch(query: str, timeout: float) -> list[str] | None:
 
 async def yt_suggest(query: str, timeout: float = 4.0) -> list[str]:
     """Canonical YouTube search suggestions for a mangled query: up to 4
-    strings, [] on any error/timeout (fail-soft — NEVER raises). The timeout
+    strings, [] on any error/timeout (fail-soft - NEVER raises). The timeout
     is a hard ceiling: asyncio.wait_for cuts a stuck HTTP call even when the
     per-op httpx timeouts would sum higher. Results (including empty ones)
     are cached for _CACHE_TTL seconds."""

@@ -25,7 +25,7 @@ class TestNormalize:
         assert normalize("Dîäcritics") == "dîäcritics"
 
     def test_cyrillic_kept_as_is(self):
-        # no transliteration here — that is LLM#1's job
+        # no transliteration here - that is LLM#1's job
         assert normalize("Депеш Мод") == "депеш мод"
 
 

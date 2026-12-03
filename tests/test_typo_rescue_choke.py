@@ -1,5 +1,4 @@
-"""The choke point of search_candidates judges a rescued pool as this_track
-(wave 44; found by the author of the typo rescue).
+"""The choke point of search_candidates judges a rescued pool as this_track.
 
 The similar pipeline answers a misspelled artist + title with the real song
 as intent this_track (services/pipelines/_typo_rescue.py) and marks it with
@@ -20,8 +19,8 @@ from services.tracing import SearchTrace
 
 DESC = "Musical otange west coast love"
 
-# LLM#1 of prod 25.11 15:29 UTC: the misspelled name read as a reference
-# artist, the title words read as a mood.
+# LLM#1 extract for the misspelled phrase: the misspelled name read as a
+# reference artist, the title words read as a mood.
 _EXTRACT = {
     "intro": "Ищу: west coast love song, похожая на Musical Otange.",
     "intent": "similar",
@@ -36,8 +35,8 @@ _EXTRACT = {
     "block": None,
 }
 
-# YouTube on the phrase as typed (lead's probe 27.11): ids and titles are
-# real, channels, durations and views are plausible.
+# YouTube on the phrase as typed: ids and titles are real, channels,
+# durations and views are plausible.
 _PROBE = [
     {"video_id": "oPRyE6bzOcI", "title": "WEST COAST LOVE - EMOTIANAL ORANGE / JINHEE CHOREOGRAPHY / MUL ACADEMY",
      "channel": "JINHEE", "duration": 60, "views": 900000},
@@ -164,7 +163,7 @@ async def test_ordinary_similar_search_keeps_its_own_rules(bothub_client, caplog
     assert len(out.candidates) == 1
 
 
-# ═════ the re-routing condition itself (review mutation M21) ═════
+# ═════ the re-routing condition itself ═════
 
 class _StubPipeline:
     """Stands in for the similar pipeline: answers with intent this_track

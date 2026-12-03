@@ -3,8 +3,8 @@
 Every test builds the app through create_app() against a tmp DB + tmp
 artstore and drives it with the httpx ASGI transport (no network, no
 uvicorn). The service opens the SAME file a "bot" process would write,
-so row assertions go through a SECOND aiosqlite connection - exactly
-the two-process view the deployment relies on (2026-11-14).
+so row assertions go through a SECOND aiosqlite connection: exactly the
+two-process view the deployment relies on.
 
 Not covered here (server acceptance): the real cross-process write
 race; test_put_survives_locked_db_busy_timeout is its in-process
@@ -230,7 +230,7 @@ async def test_art_hit_bytes_and_404(client, db_file, art_dir):
 async def test_put_survives_locked_db_busy_timeout(client, db_file):
     """While a second connection holds BEGIN IMMEDIATE (the bot
     mid-write), the service put must WAIT (busy_timeout=5000) and land,
-    not fail - the core of the two-writer discipline (2026-11-14)."""
+    not fail: the core of the two-writer discipline."""
     other = await aiosqlite.connect(db_file, isolation_level=None)
     try:
         async def hold_write_lock():
@@ -289,11 +289,12 @@ async def test_validation_limits(client):
         headers=AUTH)).status_code == 400
 
 
-# ════ (2026-11-14) стык-фикс: слэш-имена в query, не в пути ════
+# ════ slash names travel in the query, not in the path ════
 
 async def test_bio_slash_artist_roundtrip(client, db_file):
-    """«AC/DC»: normalize_key хранит слэш, path-сегмент его не переживает —
-    ключи едут query-параметрами и декодируются до нормализации."""
+    """«AC/DC»: normalize_key keeps the slash and a path segment would not
+    survive it, so the keys travel as query parameters and are decoded
+    before normalization."""
     put = await client.put("/bio", params={"artist": "AC/DC"},
                            json={"lang": "en", "bio": "hard rock"}, headers=AUTH)
     assert put.status_code == 200

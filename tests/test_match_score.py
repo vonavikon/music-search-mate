@@ -19,7 +19,7 @@ class TestNorm:
         assert _norm("Hello, World!") == "hello world"
 
     def test_and_expansion(self):
-        # The & -> and expansion runs BEFORE punctuation stripping — previously the regex
+        # The & -> and expansion runs BEFORE punctuation stripping - previously the regex
         # consumed "&" first and the expansion never fired (this test pins the bug)
         assert _norm("Rock & Roll") == "rock and roll"
         assert _norm("Simon & Garfunkel") == _norm("Simon and Garfunkel")
@@ -157,10 +157,10 @@ class TestScoreCandidate:
 
 
 class TestReferenceDisqualification:
-    """Doctrine s3 double-check: a candidate whose channel IS the reference
-    artist is never a valid similar answer — match_score 0.0 whatever the
-    LLM score, so auto-download and the ambiguity gap can't be fooled by a
-    banned-but-LLM-loved reference."""
+    """A candidate whose channel IS the reference artist is never a valid
+    similar answer: match_score 0.0 whatever the LLM score, so auto-download
+    and the ambiguity gap can't be fooled by a banned-but-LLM-loved
+    reference."""
 
     REF = _norm("The Moody Blues")
 
@@ -172,14 +172,14 @@ class TestReferenceDisqualification:
         assert any("reference-artist disqualified" in r for r in result.reasons)
 
     def test_reference_channel_bare_name(self):
-        # the '- Topic' suffix is optional — a bare channel name matches too
+        # the '- Topic' suffix is optional - a bare channel name matches too
         c = _c("Nights in White Satin", "The Moody Blues", dur=280, views=900000)
         result = score_candidate(c, {}, "similar", 0.95, ref_key=self.REF)
         assert result.score == 0.0
 
     def test_genre_mate_not_penalized(self):
         # same era/genre, NOT the reference artist and NOT a neighbor: no
-        # genre bonus exists (verified — score_candidate has no genre term),
+        # genre bonus exists (score_candidate has no genre term),
         # and the ref_key disqualification must not leak onto it either
         c = _c("A Whiter Shade of Pale", "Procol Harum - Topic", dur=240, views=900000)
         with_ref = score_candidate(c, {}, "similar", 0.85, ref_key=self.REF)
@@ -202,7 +202,7 @@ class TestShouldAutoDownload:
         assert should_auto_download("this_track", 0.60) is False
 
     def test_similar_above_threshold(self):
-        # threshold raised from 0.70 to 0.85 (preview cards are the primary similar-intent UX)
+        # the similar threshold is 0.85 (preview cards are the primary similar-intent UX)
         assert should_auto_download("similar", 0.72) is False
         assert should_auto_download("similar", 0.86) is True
 
@@ -217,8 +217,8 @@ class TestShouldAutoDownload:
 
 
 class TestIsAmbiguous:
-    # Since Analytics 2.0 the runner-up only counts when it is a DIFFERENT
-    # track (track_key); the fixtures below spell out distinct tracks.
+    # The runner-up only counts when it is a DIFFERENT track (track_key);
+    # the fixtures below spell out distinct tracks.
     def _c(self, score, title="T", channel="C") -> Candidate:
         c = _c()
         c.title = title
@@ -286,13 +286,12 @@ class _Dup:
 
 
 class TestSameTrackAmbiguity:
-    """Analytics 2.0: duplicates of the SAME track are not ambiguity.
+    """Duplicates of the SAME track are not ambiguity.
 
-    Production 03.11: 10/10 over-threshold queries got ambiguous=True and
-    auto-download never fired, because Official/Topic/VEVO uploads of the
-    same song all score ~0.85 with gap 0.00-0.05. Whichever wins, the user
-    gets the right song — only a DIFFERENT close track should force a
-    top-3 preview."""
+    Official/Topic/VEVO uploads of the same song all score ~0.85 with gap
+    0.00-0.05: counted as ambiguity, they keep auto-download from firing
+    on over-threshold queries. Whichever wins, the user gets the right
+    song: only a DIFFERENT close track should force a top-3 preview."""
 
     def test_same_track_duplicates_not_ambiguous(self):
         cands = [
@@ -334,8 +333,8 @@ class TestSameTrackAmbiguity:
         assert is_ambiguous(cands, 0, "high") is False
 
     def test_over_threshold_duplicates_auto_download(self):
-        # the actual production scenario: duplicates over the threshold now
-        # reach should_auto_download AND pass the ambiguity gate
+        # duplicates over the threshold reach should_auto_download AND pass
+        # the ambiguity gate
         cands = [
             _Dup("Scorpions - Wind of Change", "Scorpions", 0.85),
             _Dup("Scorpions - Wind of Change", "Scorpions - Topic", 0.85),

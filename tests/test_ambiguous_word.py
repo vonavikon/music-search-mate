@@ -1,56 +1,54 @@
-"""One word that is both an artist and a song (2026-11-27, «valentino»).
+"""One word that is both an artist and a song.
 
-Prod, 26.11: the query «valentino». LLM#1 answered intent this_track with
-target {artist: Valentino, track: null}, which is the «songs of this artist
-only» mode: the ranker was told «Исполнитель-запрос: Valentino (все
-кандидаты должны быть его песнями...)», scored «24kGoldn - Valentino
-(Official Music Video)» (53M views, the first YouTube candidate) 0.0 with
-the rationale «другой исполнитель» and picked the Serbian song «Valentino -
-Savršena». The visitor then typed «valentino rap song»: he wanted the song.
-Owner decision (variant A): with such a word the ranker is not ordered «his
+A one-word query can name an artist and, at the same time, a song by
+another performer. LLM#1 answers intent this_track with an artist-only
+target, which is the «songs of this artist only» mode. Ordered that way,
+the ranker scores the namesake song (the first YouTube candidate by
+views) 0.0 as «another artist» and picks a song of the artist, while the
+visitor meant the song. For such a word the ranker is not ordered «his
 songs only» and chooses from both.
 
-The live acceptance of 27.11 (real YouTube and model) and the independent
-reviews added the rules below, all pinned here:
+Rules behind the tests:
   - the word itself is ALWAYS searched: LLM#1 does not always put the bare
-    word into its queries (two of five runs), and the song then stayed out
-    of the pool;
+    word into its queries, and the song then stays out of the pool;
   - the ambiguous mode is only for an artist who is NOT world-famous
     (Last.fm listeners under _AMBIGUOUS_FAME_LISTENERS): «rush», «kiss»,
     «genesis», «ghost», «poison» are bands a person means, a foreign song
     with such a title just sits high in the pool by views;
   - a bare title that cleans to the word («Valentino» on «24kGoldn -
-    Topic») is a foreign song too (review finding Н3), the artist's own
-    bare upload is not, and neither is an upload by a shelf or a label
-    («7clouds», «Top Hits Collection», «HI FI Centar Official», О3);
-  - signals that are not a dict never break the search (review finding Н6);
+    Topic») is a foreign song too, the artist's own bare upload is not,
+    and neither is an upload by a shelf or a label («7clouds», «Top Hits
+    Collection», «HI FI Centar Official»);
+  - signals that are not a dict never break the search;
   - the helper reads the ten candidates the ranker sees (_RANK_INPUT_N),
-    not three: in the live diagnosis YouTube answered the bare word with a
-    Latin pool and the song 24kGoldn stood ninth;
-  - О1: a namesake song inside the scope of a WELL-KNOWN band is flagged
-    [чужой?] and sunk by the scope guarantee. A dashed title names its
-    performer: when the credit is not the scope artist («Ayra Starr - Rush»
-    under «Rush»), _scope_match answers False now. The side effect is
-    pinned too: a reversed fan upload of the band's own song on a foreign
-    channel has the same shape and is not a match either;
-  - О2: a temporary Last.fm failure (any non-200 but 404) is not cached
-    for the day; a real miss (404, an error in the body) is, as before.
+    not three: YouTube can answer the bare word with a pool where the song
+    stands ninth;
+  - a namesake song inside the scope of a WELL-KNOWN band is flagged
+    "[чужой?]" (RU: "somebody else's?") and sunk by the scope guarantee.
+    A dashed title names its performer: when the credit is not the scope
+    artist («Ayra Starr - Rush» under «Rush»), _scope_match answers
+    False. The side effect is pinned too: a reversed fan upload of the
+    band's own song on a foreign channel has the same shape and is not a
+    match either;
+  - a temporary Last.fm failure (any non-200 but 404) is not cached for
+    the day; a real miss (404, an error in the body) is, as before.
 
 Contract under test:
   - _same_named_song (llm_search): a one-word query that IS the scope
     artist, and one of the first _RANK_INPUT_N filtered candidates is the
     word titled by ANOTHER performer, through an «Artist - Track» credit
     or a bare title on another performer's channel;
-  - ThisTrackPipeline.run: the word goes first in the queries (O4: it takes
-    a guaranteed slot of search_metadata's window of three, LLM#1's third
+  - ThisTrackPipeline.run: the word goes first in the queries (it takes a
+    guaranteed slot of search_metadata's window of three, LLM#1's third
     query gives way); the helper's dict removes scope_artist from signals,
     adds signals["ambiguous_word"], logs ONE decision line and tags the
-    trace «ambiguous-word» when the fame gate lets it through (О5: zero
+    trace «ambiguous-word» when the fame gate lets it through (zero
     listeners mean «not known»); SearchOut.scope_artist is still reported;
-  - _format_for_rank: the dict replaces the «Исполнитель-запрос:» line with
-    _AMBIGUOUS_NOTE, no candidate is flagged [чужой?], the key never
-    reaches the Сигналы join; without the key the message is the old one,
-    and the namesake songs of another artist carry [чужой?];
+  - _format_for_rank: the dict replaces the «Исполнитель-запрос:»
+    (RU: "request artist:") line with _AMBIGUOUS_NOTE, no candidate is
+    flagged "[чужой?]", the key never reaches the «Сигналы» (RU:
+    "Signals") join; without the key the message is the old one, and the
+    namesake songs of another artist carry "[чужой?]";
   - search_candidates: the artist-scope pool guarantee is skipped in the
     ambiguous mode, the model's choice is final; in the scope of a
     well-known band it drops or sinks the namesake song.
@@ -60,11 +58,10 @@ blocks every connect, datagram and name resolution of the AF_INET and
 AF_INET6 families and fails a test whose attempt was swallowed; both LLM
 answers, Last.fm and the YouTube pool are mocks; the enrich step stops at
 the yt-dlp entry point (the shared no_ytdlp_network, the pytestmark below).
-The pool and both answers are the recorded prod data;
-answers A and B were recorded on the pool of the 27.11 local run, so some
-of their ids match no candidate of the prod pool (ignored) and the prod
-candidates they do not name score 0. Mocking follows
-tests/test_artist_scope.py and tests/test_rank_id_repair.py.
+The pool and both answers are the recorded prod data; answers A and B
+were recorded on another pool, so some of their ids match no candidate of
+the recorded pool (ignored) and the recorded candidates they do not name score 0.
+Mocking follows tests/test_artist_scope.py and tests/test_rank_id_repair.py.
 """
 import logging
 import re
@@ -95,15 +92,15 @@ from services.tracing import SearchTrace
 # stays real.
 pytestmark = pytest.mark.usefixtures("no_ytdlp_network")
 
-_SONG = "24kGoldn - Valentino"          # песня, которую хотел человек
+_SONG = "24kGoldn - Valentino"          # the song the user wanted
 _SONG_ID = "trU-S53fK04"                # 24kGoldn - Valentino
 _OLLY_ID = "P321QQV-jmw"                # Olly Alexander, MNEK - Valentino
 _SAVRSENA_ID = "cDBNeakypWg"            # Valentino - Savršena
-_BARE_ID = "zzBARE0001"                 # голый «Valentino» на «24kGoldn - Topic»
+_BARE_ID = "zzBARE0001"                 # bare «Valentino» on «24kGoldn - Topic»
 
-# Строка ровно в том виде, в каком её задал ведущий по итогам живой приёмки
-# 27.11. Текст менять нельзя, тире внутри оставлено. Константа движка с
-# именами прода должна давать её байт в байт.
+# The exact text of the note. Do not change it: the dash inside is kept on
+# purpose. The engine's constant filled with the names of the case must give
+# this line byte for byte.
 _THE_NOTE = (
     "Одно слово в запросе — и имя исполнителя Valentino, и название песни другого "
     "исполнителя (24kGoldn - Valentino). Человек набрал только это слово. Реально два "
@@ -112,9 +109,9 @@ _THE_NOTE = (
     "не подходят: ставь им 0. Между двумя прочтениями выбирай по известности и просмотрам, "
     "не обнуляй песню только за другого исполнителя.")
 
-# Замеры слушателей Last.fm 27.11. False: не всемирно известный, для него
-# неоднозначный режим открывается; True: известный, остаётся прежнее
-# поведение. Те же числа лежат в комментарии у _AMBIGUOUS_FAME_LISTENERS.
+# Last.fm listener counts. False: not world-famous, the ambiguous mode opens
+# for such an artist; True: famous, the previous behavior stays. The same
+# numbers are listed in the comment at _AMBIGUOUS_FAME_LISTENERS.
 _MEASURED = {
     "Valentino": (110_642, False),
     "Leningrad": (97_567, False),
@@ -129,9 +126,8 @@ _MEASURED = {
 }
 _VALENTINO_LISTENERS = _MEASURED["Valentino"][0]
 
-# Пул в том виде, в каком его видела модель ранжирования на проде 26.11
-# (трейс 5cc040eba6ad4d388890b778900d0349, песня стояла на месте 0). Порядок
-# уже как после фильтра: без шума, по просмотрам.
+# The pool as the ranking model saw it in the recorded case (the song was
+# at index 0). The order is already the filtered one: no noise, by views.
 _PROD_ORDER = [
     {"video_id": _SONG_ID, "title": "24kGoldn - Valentino (Official Music Video)",
      "channel": "24kGoldn", "duration": 166, "views": 53443716, "is_noise": False},
@@ -158,9 +154,9 @@ _PROD_ORDER = [
      "channel": "Valentino", "duration": 190, "views": 900000, "is_noise": False},
 ]
 
-# четыре песни без слова Valentino в названии и не с канала Valentino
+# four songs without the word in the title and not on the artist's channel
 _FOREIGN_IDS = ("4Tz4Yky9MRA", "f4XXbHmccqQ", "quKlgMKST64", "VVlTQkWAOIU")
-# четыре песни самого Valentino, в порядке пула
+# four songs of the artist himself, in pool order
 _ARTIST_IDS = (_SAVRSENA_ID, "xZ9FUQmfUmE", "Fcq0HU6As_c", "kgvdiWd3bck")
 
 
@@ -183,10 +179,10 @@ def _engine_logs(caplog):
     return caplog
 
 
-# ════ помощники ════
+# ════ helpers ════
 
 def _pool(song_at=None, without=()):
-    """A fresh copy of the prod pool. song_at=k lifts k other candidates
+    """A fresh copy of the recorded pool. song_at=k lifts k other candidates
     above the song by views, so the filter puts the song at index k (it
     sorts non-noise candidates by views); without drops candidates by id."""
     pool = [dict(c) for c in _PROD_ORDER if c["video_id"] not in without]
@@ -198,8 +194,8 @@ def _pool(song_at=None, without=()):
 
 
 def _extract(artist="Valentino", track=None, queries=None, signals=None):
-    """LLM#1 as on prod for «valentino»: intent this_track and an artist-only
-    target. Intent and target are from the prod trace; intro, signals and
+    """LLM#1's answer for the one-word query: intent this_track and an
+    artist-only target. Intent and target are recorded; intro, signals and
     queries are a plain reconstruction. A fresh dict every time: the search
     writes into the extract (extract["signals"])."""
     return {
@@ -228,7 +224,8 @@ def _rank(ranked, best_index=0, verdict=""):
     }
 
 
-# Ответ Б, первая редация строки, настоящая модель: победила песня.
+# Answer B, with the first wording of the note, from the real model: the
+# song won.
 _ANSWER_B = [
     (_SONG_ID, 1.0, "точное совпадение названия, высокая известность"),
     (_OLLY_ID, 0.9, "точное совпадение названия"),
@@ -242,8 +239,8 @@ _ANSWER_B = [
     ("rL4a7aC-zwU", 0.0, "не релевантно"),
 ]
 
-# Ответ А, строка «только его песни», как на проде: победила песня
-# исполнителя, обе чужие песни с названием «Valentino» обнулены.
+# Answer A, with the «his songs only» line, as recorded: a song of the
+# artist won, both foreign songs titled «Valentino» score 0.
 _ANSWER_A = [
     (_SAVRSENA_ID, 1.0, "точное совпадение исполнителя, оригинал"),
     ("xZ9FUQmfUmE", 0.95, "точное совпадение исполнителя, оригинал"),
@@ -295,7 +292,7 @@ class _TraceTagSpy(SearchTrace):
         super().tag(tags)
 
 
-_DEFAULT_META = object()   # служба по умолчанию: слушатели Valentino
+_DEFAULT_META = object()   # default service: listeners of Valentino
 
 
 async def _run(bothub_client, description, pool, answer, extract=None,
@@ -369,7 +366,7 @@ def _mode_on(out, run, caplog):
     assert "artist scope: guarantee skipped" in caplog.text
 
 
-# ════ 1. помощник: пул прода ════
+# ════ 1. helper: the recorded pool ════
 
 def test_helper_finds_the_song_on_the_prod_pool():
     """The song is the first candidate: the dict names the artist and the
@@ -386,11 +383,11 @@ def test_helper_ignores_case_and_punctuation_of_the_word():
 
 
 def test_scope_match_rejects_a_namesake_song_by_its_credit():
-    """(O1) A dashed title names its performer. When the credit is not the
-    scope artist, the word in the title is the name of SOMEBODY ELSE'S song
-    and _scope_match answers False. Before the credit rule the third
-    evidence (the word in the title) took «Ayra Starr - Rush» for a song of
-    Rush, and the scope guarantee left the namesake song in place."""
+    """A dashed title names its performer. When the credit is not the scope
+    artist, the word in the title is the name of SOMEBODY ELSE'S song and
+    _scope_match answers False. Without the credit rule the word in the
+    title alone takes «Ayra Starr - Rush» for a song of Rush, and the scope
+    guarantee leaves the namesake song in place."""
     for scope, title, channel in [
         ("Valentino", "24kGoldn - Valentino (Official Music Video)", "24kGoldn"),
         ("Valentino", "Olly Alexander, MNEK - Valentino (Official Video)", "Olly Alexander"),
@@ -401,7 +398,7 @@ def test_scope_match_rejects_a_namesake_song_by_its_credit():
 
 
 def test_scope_match_still_takes_the_artists_own_songs():
-    """(O1) The credit rule costs the artist's own songs nothing: by the
+    """The credit rule costs the artist's own songs nothing: by the
     channel, by the credit (with a guest, with «&»), by the enriched artist."""
     for cand, scope in [
         ({"title": "Rush - Tom Sawyer (Official Video)", "channel": "Rush"}, "Rush"),
@@ -419,21 +416,21 @@ def test_scope_match_still_takes_the_artists_own_songs():
 
 
 def test_scope_match_side_effect_a_reversed_upload_on_a_foreign_channel():
-    """(O1, a side effect worth checking) A fan upload of the
+    """A side effect of the credit rule: a fan upload of the
     artist's own song under a reversed title «Song - Artist» has the same
-    shape as a namesake song: on a foreign channel it is no longer a match.
-    On the artist's own channel the first evidence (the channel) still
-    answers True."""
+    shape as a namesake song: on a foreign channel it does not count as a
+    match. On the artist's own channel the first evidence (the channel)
+    still answers True."""
     reversed_upload = {"title": "Tom Sawyer - Rush", "channel": "Fan Uploads"}
     assert _scope_match(reversed_upload, "Rush") is False
     assert _scope_match(dict(reversed_upload, channel="Rush"), "Rush") is True
 
 
 def test_the_bare_namesake_is_alien_for_the_scope_and_the_helper_reads_the_channel():
-    """(27.11, третий круг ревью) Голая одноимённая загрузка на чужом канале
-    платформы больше не «своя» для области исполнителя: в неоднозначном
-    режиме защиты области нет, поэтому помощник по-прежнему читает канал
-    сам; в обычном режиме такая загрузка получает [чужой?] и топится."""
+    """A bare namesake upload on a foreign platform channel is not the
+    artist's own for the scope: in the ambiguous mode there is no scope
+    guard, so the helper still reads the channel itself; in the regular
+    mode such an upload gets the foreign marker and is sunk."""
     bare = {"title": "Valentino", "channel": "24kGoldn - Topic"}
     assert _scope_match(bare, "Valentino") is False
     assert _scope_match(dict(bare, channel="Valentino - Topic"), "Valentino") is True
@@ -441,7 +438,7 @@ def test_the_bare_namesake_is_alien_for_the_scope_and_the_helper_reads_the_chann
     assert got["song"] == _SONG
 
 
-# ════ 2. помощник: на каком месте песня ════
+# ════ 2. helper: where the song stands ════
 
 def _own_ahead(n):
     """`n` songs of Valentino that the filter puts above everything."""
@@ -450,7 +447,7 @@ def _own_ahead(n):
 
 
 def _window_pool(place):
-    """The prod pool with `place` songs of the artist ahead of the namesake
+    """The recorded pool with `place` songs of the artist ahead of the namesake
     song by views: the filter puts the song at index `place`."""
     return _own_ahead(place) + _pool()
 
@@ -463,9 +460,8 @@ def test_helper_finds_the_song_inside_the_ranker_window(place):
 
 def test_helper_does_not_look_past_the_ranker_window():
     """The window is _RANK_INPUT_N, the ten candidates the ranker itself
-    sees. Live diagnosis 27.11: YouTube answered the bare word with a Latin
-    pool and the song 24kGoldn stood ninth; with the old window of three it
-    was out of reach."""
+    sees. YouTube can answer the bare word with a pool where the namesake
+    song stands ninth; a window of three would leave it out of reach."""
     assert _RANK_INPUT_N == 10
     assert _same_named_song("valentino", "Valentino", _window_pool(10)) is None
 
@@ -493,30 +489,29 @@ async def test_pipeline_keeps_the_artist_scope_past_the_ranker_window(bothub_cli
     assert "ambiguous word: 'valentino' is both artist and song" not in caplog.text
 
 
-# ════ 3. помощник: когда срабатывать нельзя ════
+# ════ 3. helper: when it must not fire ════
 
 @pytest.mark.parametrize("description, artist", [
-    ("valentino rap song", "Valentino"),              # два слова
-    ("24kGoldn valentino", "Valentino"),              # два слова
-    ("valentino", "Valentino Bosna i Hercegovina"),   # модель назвала не это слово
-    ("", "Valentino"),                                # пустой запрос
-    (None, "Valentino"),                              # пустой запрос
-    ("valentino", ""),                                # исполнителя нет
+    ("valentino rap song", "Valentino"),              # two words
+    ("24kGoldn valentino", "Valentino"),              # two words
+    ("valentino", "Valentino Bosna i Hercegovina"),   # the model named another artist
+    ("", "Valentino"),                                # empty query
+    (None, "Valentino"),                              # empty query
+    ("valentino", ""),                                # no artist
 ])
 def test_helper_needs_the_one_word_that_is_the_artist(description, artist):
     assert _same_named_song(description, artist, _pool()) is None
 
 
 @pytest.mark.parametrize("candidate", [
-    _entry("Someone - Blue (Official Video)", channel="Someone"),      # заголовок с тире
-    _entry("Blue", channel="Someone - Topic", views=10 ** 6),          # голый заголовок
+    _entry("Someone - Blue (Official Video)", channel="Someone"),      # dashed title
+    _entry("Blue", channel="Someone - Topic", views=10 ** 6),          # bare title
 ])
 def test_a_query_of_two_words_never_fires_even_when_it_names_the_artist(candidate):
-    """(the survived mutation M07 of the review) The first gate is «exactly
-    one word», not «at most two». With «Blue Night» as the artist the
-    two-word query «blue night» IS the artist by key, and the title
-    condition would pass for the word «blue»: only the word count stops
-    it."""
+    """The first gate is «exactly one word», not «at most two». With «Blue
+    Night» as the artist the two-word query «blue night» IS the artist by
+    key, and the title condition would pass for the word «blue»: only the
+    word count stops it."""
     assert _same_named_song("blue night", "Blue Night", [candidate]) is None
 
 
@@ -539,13 +534,13 @@ def test_helper_skips_a_noise_flagged_bare_upload():
 
 
 @pytest.mark.parametrize("title", [
-    # «Valentino - Valentino» зелёный по построению: название без кредита
-    # пусто, такого кандидата отбрасывает первое условие. Проверка своего
-    # кредита реальна для имён, которые normalize и _ref_key пишут по-разному,
-    # она разобрана ниже отдельным тестом.
+    # «Valentino - Valentino» is rejected by the first condition anyway:
+    # the title without the credit is empty. The own-credit check matters
+    # for names that normalize and _ref_key spell differently; a separate
+    # test below covers it.
     "Valentino - Valentino",
     "Valentino - Valentino (Official Video)",
-    "Valentino -   Samo Sklopi Okice (Official Video)",  # песня самого Valentino
+    "Valentino -   Samo Sklopi Okice (Official Video)",  # a song of Valentino himself
 ])
 def test_helper_needs_another_artists_credit_in_the_title(title):
     assert _same_named_song("valentino", "Valentino",
@@ -564,9 +559,9 @@ def test_own_credit_check_is_reachable_and_decides(description, artist, title):
     one. The two assertions before the last one prove the case reaches the
     check."""
     word = fuzzy.normalize(description)
-    assert _ref_key(artist) == word                      # слово это исполнитель
+    assert _ref_key(artist) == word                      # the word is the artist
     toks = frozenset(fuzzy.clean_title(title).split())
-    assert toks - _artist_credit(title) == {word}        # первое условие пройдено
+    assert toks - _artist_credit(title) == {word}        # the first condition is met
     assert _same_named_song(description, artist, [_entry(title, channel=artist)]) is None
 
 
@@ -576,7 +571,7 @@ def test_helper_names_the_song_up_to_the_first_bracket():
         ("24kGoldn - Valentino (feat. Iann Dior)", _SONG),
         ("Olly Alexander, MNEK - Valentino (Official Video)",
          "Olly Alexander, MNEK - Valentino"),
-        ("24kGoldn – Valentino (Official Video)", _SONG),   # среднее тире в названии
+        ("24kGoldn – Valentino (Official Video)", _SONG),   # en dash in the title
     ]:
         assert _same_named_song("valentino", "Valentino", [_entry(title)])["song"] == want
 
@@ -592,7 +587,7 @@ def test_helper_does_not_know_a_song_with_a_guest_after_the_title():
         assert _same_named_song("valentino", "Valentino", [_entry(title)]) is None, title
 
 
-# ════ 4. помощник: голый заголовок без тире (находка Н3) ════
+# ════ 4. helper: bare title without a dash ════
 
 def test_helper_bare_title_on_another_artists_topic_channel():
     """YouTube Music uploads carry the bare track title: «Valentino» on
@@ -604,10 +599,10 @@ def test_helper_bare_title_on_another_artists_topic_channel():
 
 
 @pytest.mark.parametrize("channel", [
-    "24kGoldn - Topic",     # канал YouTube Music
-    "24kGoldn - topic",     # суффикс в любом регистре
+    "24kGoldn - Topic",     # YouTube Music channel
+    "24kGoldn - topic",     # the suffix in any case
     "24kGoldnVEVO",         # VEVO
-    "24kGoldn",             # обычный канал чужого исполнителя
+    "24kGoldn",             # a plain channel of a foreign performer
 ])
 def test_helper_strips_the_channel_of_topic_and_vevo(channel):
     assert _same_named_song("valentino", "Valentino", [_bare(channel)])["song"] == _SONG
@@ -625,8 +620,8 @@ def test_helper_reads_the_bare_title_after_cleaning(title):
 
 
 @pytest.mark.parametrize("channel", [
-    "Valentino - Topic",    # собственная загрузка на канале YouTube Music
-    "Valentino",            # собственный обычный канал
+    "Valentino - Topic",    # the artist's own upload on a YouTube Music channel
+    "Valentino",            # the artist's own plain channel
     "ValentinoVEVO",
     "VALENTINO - topic",
 ])
@@ -643,24 +638,24 @@ def test_helper_needs_a_channel_that_names_someone(channel):
 
 
 @pytest.mark.parametrize("channel", [
-    "7clouds", "7Clouds",                  # известная полка
-    "Top Hits Collection", "Hit Channel",  # маркеры агрегатора
+    "7clouds", "7Clouds",                  # a known shelf
+    "Top Hits Collection", "Hit Channel",  # aggregator markers
 ])
 def test_helper_an_aggregator_channel_is_not_a_foreign_performer(channel):
-    """(O3) A shelf uploads everybody: its bare «Valentino» proves nothing
+    """A shelf uploads everybody: its bare «Valentino» proves nothing
     about a foreign performer."""
     assert _same_named_song("valentino", "Valentino", [_bare(channel)]) is None
 
 
 @pytest.mark.parametrize("channel", ["HI FI Centar Official", "Valentino Records", "Some Label Music"])
 def test_helper_a_label_channel_is_not_a_foreign_performer(channel):
-    """(O3) The lead's example «HI FI Centar Official» is Valentino's label:
-    a label word in the channel name means the channel is not a performer."""
+    """«HI FI Centar Official» is Valentino's label: a label word in the
+    channel name means the channel is not a performer."""
     assert _same_named_song("valentino", "Valentino", [_bare(channel)]) is None
 
 
 def test_helper_a_label_without_a_label_word_is_known_by_the_pool():
-    """(O3) A label whose name carries no label word («HI FI Centar») is
+    """A label whose name carries no label word («HI FI Centar») is
     recognized by the pool: the same channel uploads the artist's own
     songs, so it is his label. Alone, with nothing to go on, such an
     upload still counts as a foreign song: by name the channel is
@@ -674,7 +669,7 @@ def test_helper_a_label_without_a_label_word_is_known_by_the_pool():
 
 @pytest.mark.parametrize("channel", ["Top Hits Collection", "HI FI Centar Official", "7clouds"])
 async def test_pipeline_ignores_a_bare_title_on_a_shelf_or_a_label(bothub_client, caplog, channel):
-    """(O3) The bare «Valentino» (90M views) on a shelf or a label heads
+    """The bare «Valentino» (90M views) on a shelf or a label heads
     the pool: the mode does not turn on, Last.fm is not asked."""
     meta = _Meta()
     pool = [_bare(channel)] + _pool()[1:3]
@@ -712,11 +707,10 @@ def test_helper_takes_the_dashed_copy_over_a_bare_one_only_by_place():
 
 
 async def test_pipeline_sees_the_bare_title_first_in_the_pool(bothub_client, caplog):
-    """The reviewer's scenario (finding Н3): the bare «Valentino» (90M
-    views) is first and the artist's own songs follow. The bare upload
-    alone turns the mode on and is the song the ranker is told about:
-    before the bare branch the helper read dashed titles only, and the
-    ranker got the scope line."""
+    """The bare namesake title (90M views) is first and the artist's own
+    songs follow. The bare upload alone turns the mode on and is the song
+    the ranker is told about: a helper that reads dashed titles only would
+    leave the ranker with the scope line."""
     pool = [_bare("24kGoldn - Topic")] + _pool()[1:3] + [_pool()[0]]
     out, run = await _run(bothub_client, "valentino", pool, _ANSWER_B)
     _mode_on(out, run, caplog)
@@ -736,19 +730,21 @@ async def test_pipeline_ignores_the_artists_own_bare_upload(bothub_client, caplo
     assert meta.calls == []
 
 
-# ════ 5. вход ранжирования со словарём ════
+# ════ 5. rank input with the dict ════
 
 def test_format_for_rank_ambiguous_word_replaces_the_scope_note():
     """The dict renders the given line with the artist and the song; no
-    «Исполнитель-запрос:», no [чужой?] on any candidate (the foreign
-    Serbian songs included), and the key stays out of the Сигналы join."""
+    «Исполнитель-запрос:» (RU: "request artist:") line, no "[чужой?]" (RU:
+    "somebody else's?") on any candidate (the foreign Serbian songs
+    included), and the key stays out of the «Сигналы» (RU: "Signals")
+    join."""
     out = _format_for_rank("valentino", {"ambiguous_word": _same_named_song(
         "valentino", "Valentino", _pool())}, _pool())
     assert _lines(out, "Одно слово в запросе") == [_THE_NOTE]
     assert "Исполнитель-запрос" not in out
     assert "[чужой?]" not in out
     assert _lines(out, "Сигналы:") == ["Сигналы: —"]
-    # сами кандидаты на месте, все десять, без пометок
+    # the candidates are in place, all ten, unmarked
     assert len(_lines(out, "video_id=")) == len(_PROD_ORDER)
 
 
@@ -782,7 +778,7 @@ def test_format_for_rank_ambiguous_word_wins_over_a_leftover_scope():
     assert "[чужой?]" not in out
 
 
-# ════ 6. вход ранжирования без словаря ════
+# ════ 6. rank input without the dict ════
 
 def test_format_for_rank_scope_note_and_markers():
     out = _format_for_rank(
@@ -791,19 +787,19 @@ def test_format_for_rank_scope_note_and_markers():
     assert _lines(out, "Исполнитель-запрос: Valentino") == [
         "Исполнитель-запрос: Valentino (все кандидаты должны быть его песнями, "
         "РАЗНЫЕ песни; метка [чужой?] = не этот исполнитель)"]
-    # [чужой?] на четырёх чужих песнях и (O1) на обеих одноимённых песнях
-    # других исполнителей: их кредит называет не Valentino
+    # the foreign marker on the four foreign songs and on both namesake
+    # songs of other performers: their credit names not Valentino
     marked = {line.split("video_id=")[1].split(" | ")[0]
               for line in _lines(out, "[чужой?]", "video_id=")}
     assert marked == set(_FOREIGN_IDS) | {_SONG_ID, _OLLY_ID}
     assert _lines(out, "Сигналы:") == ["Сигналы: language=en"]
 
 
-# ════ 7. сквозной запуск: само слово всегда ищется ════
+# ════ 7. end to end: the word itself is always searched ════
 
 async def test_the_word_itself_is_searched_first(bothub_client, caplog):
-    """Live acceptance 27.11: twice of five LLM#1 left the bare word out of
-    its queries, and the song stayed out of the pool."""
+    """LLM#1 can leave the bare word out of its queries, and the song then
+    stays out of the pool."""
     queries = ["Valentino songs", "Valentino hits"]
     out, run = await _run(bothub_client, "valentino", _pool(), _ANSWER_B,
                           extract=_extract(queries=queries))
@@ -826,8 +822,8 @@ async def test_the_word_is_not_repeated_when_a_query_is_already_the_word(
 
 
 @pytest.mark.parametrize("description, artist, queries", [
-    ("valentino rap song", "Valentino", ["Valentino rap song"]),   # слово лишь часть запроса
-    ("blue night", "Blue Night", ["Blue Night songs"]),            # ровно два слова, и это имя исполнителя
+    ("valentino rap song", "Valentino", ["Valentino rap song"]),   # the word is only part of the query
+    ("blue night", "Blue Night", ["Blue Night songs"]),            # exactly two words, and it is the artist's name
 ])
 async def test_a_query_of_two_words_is_left_alone(bothub_client, caplog,
                                                   description, artist, queries):
@@ -867,7 +863,7 @@ async def test_the_word_goes_first_and_the_list_keeps_the_cap_of_eight(bothub_cl
 
 
 async def test_the_word_takes_the_guaranteed_slot_of_the_third_query(monkeypatch):
-    """(O4) What the insertion really costs, on the real search_metadata with
+    """What the insertion really costs, on the real search_metadata with
     a fake yt-dlp layer. The queries run through a window of three, and no
     new one starts once the pool of 48 is full (twenty results a query). The
     word takes a guaranteed slot: LLM#1's third query is started only after
@@ -920,12 +916,12 @@ async def test_the_word_takes_the_guaranteed_slot_of_the_third_query(monkeypatch
         "without the word the third query sits in the window"
 
 
-# ════ 8. сквозной запуск: пропуск по известности ════
+# ════ 8. end to end: skip by fame ════
 
 @pytest.mark.parametrize("artist, listeners, famous",
                          [(a, n, f) for a, (n, f) in _MEASURED.items()])
 def test_the_threshold_separates_the_measured_names(artist, listeners, famous):
-    """The constant against the Last.fm measurements of 27.11."""
+    """The constant against the measured Last.fm listener counts."""
     assert (listeners >= _AMBIGUOUS_FAME_LISTENERS) is famous
 
 
@@ -933,7 +929,7 @@ def test_the_threshold_separates_the_measured_names(artist, listeners, famous):
     (499_999, True, "-> ranker chooses"),
     (_VALENTINO_LISTENERS, True, "-> ranker chooses"),
     (500_000, False, "ambiguous word: 'valentino' is a well-known artist "
-                     "(500000 listeners), artist scope kept"),          # ровно порог
+                     "(500000 listeners), artist scope kept"),          # exactly the threshold
     (500_001, False, "ambiguous word: 'valentino' is a well-known artist "
                      "(500001 listeners), artist scope kept"),
     (None, False, "ambiguous word: 'valentino' is both artist and song "
@@ -979,7 +975,7 @@ async def test_fame_gate_with_a_service_of_an_older_build(bothub_client, caplog)
 @pytest.mark.parametrize("answer", [0, -5, True, "110642 listeners"],
                          ids=["zero", "negative", "bool", "string"])
 async def test_fame_gate_zero_or_garbage_listeners_mean_not_known(bothub_client, caplog, answer):
-    """(O5) Zero is not a fame measure but the absence of one: an artist
+    """Zero is not a fame measure but the absence of one: an artist
     without listeners has never been measured, the mode must not turn on
     on such a number. The same for a negative number, a boolean and
     anything that is not a number at all: the previous behavior, no crash
@@ -1006,11 +1002,11 @@ async def test_lastfm_is_not_asked_without_a_foreign_song(bothub_client, caplog)
     _scope_kept(out, run, caplog)
 
 
-# ════ 8b. известная группа и одноимённая песня (О1) ════
+# ════ 8b. a well-known band and a namesake song ════
 
-# Пулы ложных срабатываний из ревью: «rush» и «ghost» означают группу, а
-# одноимённые песни чужих исполнителей стоят вверху по просмотрам.
-_AYRA_ID = "a0000000001"           # Ayra Starr - Rush, 230 млн просмотров
+# Pools of false positives: «rush» and «ghost» mean the band, while
+# namesake songs of other performers stand high by views.
+_AYRA_ID = "a0000000001"           # Ayra Starr - Rush, 230M views
 _RUSH_SONGS = [
     ("a0000000002", "Rush - Tom Sawyer (Official Video)", 180_000_000),
     ("a0000000003", "Rush - Limelight (Official Video)", 90_000_000),
@@ -1057,23 +1053,23 @@ _BIEBER = ("b0000000002", "Justin Bieber - Ghost (Official Video)", "Justin Bieb
 
 @pytest.mark.parametrize("query, artist, own_songs, namesakes, namesake_score, line", [
     ("rush", "Rush", _RUSH_SONGS, [_AYRA], 1.0,
-     "dropped 1 non-match(es), 5 left"),                      # пять совпадений: чужую выбрасывает
+     "dropped 1 non-match(es), 5 left"),                      # five matches: the foreign one is dropped
     ("ghost", "Ghost", _GHOST_SONGS, [_ELLA, _BIEBER], 0.9,
-     "dropped 2 non-match(es), 5 left"),                      # обе одноимённые
+     "dropped 2 non-match(es), 5 left"),                      # both namesakes
     ("rush", "Rush", _RUSH_SONGS[:4], [_AYRA], 1.0,
-     "demoted 1 non-match(es) below the matches"),            # четыре совпадения: топит
+     "demoted 1 non-match(es) below the matches"),            # four matches: it is sunk
     ("rush", "Rush", _RUSH_SONGS, [_AYRA], 0.0,
-     "dropped 1 non-match(es), 5 left"),                      # модель и сама её обнулила
+     "dropped 1 non-match(es), 5 left"),                      # the model zeroed it itself
 ], ids=["rush-drop", "ghost-two-namesakes", "rush-demote", "model-obeyed"])
 async def test_namesake_song_in_a_famous_bands_scope_is_flagged_and_sunk(
         bothub_client, caplog, query, artist, own_songs, namesakes, namesake_score, line):
-    """(O1) The reviewer's hole. The fame gate keeps the artist scope for a
-    well-known band, and the scope guarantee used to count the namesake
-    song as the band's own (the word is in the title): no [чужой?], no
-    demotion, and a model that liked the namesake had it delivered. Now the
-    credit («Ayra Starr - ...») tells the song is somebody else's: it is
-    flagged for the ranker and the guarantee drops or sinks it, whatever
-    the model scored it. The word itself is still searched first."""
+    """The fame gate keeps the artist scope for a well-known band, and the
+    scope guarantee would count the namesake song as the band's own (the
+    word is in the title): no foreign marker, no demotion, and a model that
+    liked the namesake had it delivered. The credit («Ayra Starr - ...»)
+    tells the song is somebody else's: it is flagged for the ranker and the
+    guarantee drops or sinks it, whatever the model scored it. The word
+    itself is still searched first."""
     pool = _band_pool(artist, own_songs, namesakes)
     namesake_ids = {n[0] for n in namesakes}
     meta = _Meta(_MEASURED[artist][0])
@@ -1090,13 +1086,13 @@ async def test_namesake_song_in_a_famous_bands_scope_is_flagged_and_sunk(
     assert "ambiguous_word" not in out.signals
     assert "ambiguous-word" not in run.trace.tags
     assert out.scope_artist == artist
-    # метка [чужой?] на каждой одноимённой песне и ни на одной песне группы
+    # the foreign marker on every namesake song and on no song of the band
     for vid in namesake_ids:
         (marked,) = _lines(run.rank_input, "video_id=" + vid)
         assert marked.endswith(" [чужой?]"), marked
     for vid, _title, _views in own_songs:
         assert "[чужой?]" not in _lines(run.rank_input, "video_id=" + vid)[0]
-    # защита области: чужие песни выброшены или прижаты под все песни группы
+    # scope guard: the foreign songs are dropped or sunk below every song of the band
     assert f"artist scope: {line}" in caplog.text
     kept = [c.video_id for c in out.candidates]
     own_kept = [vid for vid, _t, _v in own_songs if vid in kept]
@@ -1107,10 +1103,10 @@ async def test_namesake_song_in_a_famous_bands_scope_is_flagged_and_sunk(
     else:
         assert kept[-1] in namesake_ids
         sunk = next(c for c in out.candidates if c.video_id in namesake_ids)
-        assert sunk.score == pytest.approx(0.60)     # слабейшее совпадение 0.65 минус 0.05
+        assert sunk.score == pytest.approx(0.60)     # the weakest match 0.65 minus 0.05
 
 
-# ════ 9. сквозной запуск: модель выбирает ════
+# ════ 9. end to end: the model chooses ════
 
 async def test_search_lets_the_ranker_choose_the_song(bothub_client, caplog):
     """The prod query and pool, answer B: the song is the best candidate,
@@ -1122,8 +1118,8 @@ async def test_search_lets_the_ranker_choose_the_song(bothub_client, caplog):
     assert out.candidates[out.best_index].score == pytest.approx(1.0)
     _mode_on(out, run, caplog)
     assert out.signals["ambiguous_word"]["video_id"] == _SONG_ID
-    # защита области пропущена: совпадений шесть (порог выбрасывания пять),
-    # она выбросила бы четыре чужие песни, а они остались в пуле
+    # the scope guard is skipped: six matches (the drop threshold is
+    # five), it would drop the four foreign songs, and they stay in the pool
     assert len(out.candidates) == len(_PROD_ORDER)
 
 
@@ -1170,13 +1166,12 @@ async def test_one_search_logs_one_decision_line(bothub_client, caplog, case):
     assert lines == expected
 
 
-# ════ 10. выжившая мутация M17: у target заполнен трек ════
+# ════ 10. target has a track ════
 
 async def test_no_ambiguous_mode_when_the_target_has_a_track(bothub_client, caplog):
-    """(the survived mutation M17 of the review) The word IS the artist
-    and the foreign song IS in the pool, but LLM#1 filled target.track:
-    this is an exact-track search. No dict, no note, no tag, and Last.fm
-    is not asked."""
+    """The word IS the artist and the foreign song IS in the pool, but
+    LLM#1 filled target.track: this is an exact-track search. No dict, no
+    note, no tag, and Last.fm is not asked."""
     meta = _Meta()
     out, run = await _run(bothub_client, "valentino", _pool(), _ANSWER_B,
                           extract=_extract(track="Savršena",
@@ -1189,11 +1184,11 @@ async def test_no_ambiguous_mode_when_the_target_has_a_track(bothub_client, capl
     assert meta.calls == []
 
 
-# ════ 11. управление: у головы пула нет такой песни ════
+# ════ 11. control: the head of the pool has no such song ════
 
 async def test_control_keeps_the_scope_note_and_the_pool_guarantee(bothub_client, caplog):
-    """«valentino» again, but neither foreign «Valentino» song is in the
-    pool: the ranker gets the old note, and the scope guard demotes a
+    """The one-word query again, but neither foreign namesake song is in
+    the pool: the ranker gets the old note, and the scope guard demotes a
     foreign candidate the model scored above every song of the artist."""
     answer = [
         ("4Tz4Yky9MRA", 0.95, "чужой исполнитель с высокой оценкой"),
@@ -1207,9 +1202,9 @@ async def test_control_keeps_the_scope_note_and_the_pool_guarantee(bothub_client
 
     _scope_kept(out, run, caplog)
     assert "artist scope: 4/8 candidates match 'Valentino'" in caplog.text
-    # совпадений четыре, меньше порога выбрасывания: чужой лучший прижат
-    # на 0.05 под слабейшим совпадением (0.60 - 0.05), слот уходит первой
-    # песне исполнителя
+    # four matches, under the drop threshold: the foreign best is sunk
+    # 0.05 below the weakest match (0.60 - 0.05), the slot goes to the
+    # first song of the artist
     by_id = {c.video_id: c for c in out.candidates}
     assert len(out.candidates) == len(_PROD_ORDER) - 2
     assert by_id["4Tz4Yky9MRA"].score == pytest.approx(0.55)
@@ -1217,15 +1212,15 @@ async def test_control_keeps_the_scope_note_and_the_pool_guarantee(bothub_client
     assert out.candidates[out.best_index].video_id == _SAVRSENA_ID
 
 
-# ════ 12. не-словарь signals (находка Н6) ════
+# ════ 12. signals that are not a dict ════
 
 @pytest.mark.parametrize("bad", [["en"], ("en",), "en"], ids=["list", "tuple", "str"])
 async def test_non_dict_signals_in_the_extract_do_not_break_the_search(
         bothub_client, caplog, bad):
     """LLM#1 put a list (a tuple, a string) where the signals dict belongs.
-    Before the fix the head died on `signals["scope_artist"] = ...`; now an
-    empty dict is used, the line is logged, and the pipeline receives a
-    dict (the ranker input has its Сигналы line)."""
+    The head must not die on `signals["scope_artist"] = ...`: an empty dict
+    is used, the line is logged, and the pipeline receives a dict (the
+    ranker input has its signals line)."""
     out, run = await _run(bothub_client, "valentino", _pool(), _ANSWER_B,
                           extract=_extract(signals=bad))
     assert isinstance(out.signals, dict)
@@ -1273,8 +1268,8 @@ def _stub_out(signals):
 async def test_non_dict_signals_from_a_pipeline_do_not_break_the_choke_point(
         bothub_client, caplog, bad):
     """A pipeline answered with something that is not a dict in signals
-    (the stub stands for any pipeline that might). The choke point used to
-    die on `out.signals.get(...)`; now it is an empty dict and one log
+    (the stub stands for any pipeline that might). The choke point must
+    not die on `out.signals.get(...)`: it is an empty dict and one log
     line."""
 
     async def fake_chat(system, user, max_tokens=None, trace=None,

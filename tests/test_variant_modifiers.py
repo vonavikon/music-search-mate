@@ -1,18 +1,19 @@
-"""Variant modifiers (owner decision 16.11): a NAMED edit version
-("the way i are slowed") is part of the user's wish, not noise.
+"""Variant modifiers: a NAMED edit version ("the way i are slowed") is part
+of the user's wish, not noise.
 
 Covers the three core pieces of services/llm_search.py:
-  1. the shared detector contract (VARIANT_WORDS / is_variant_upload —
+  1. the shared detector contract (VARIANT_WORDS / is_variant_upload,
      imported by from_source.py / match_score.py, FROZEN);
   2. the extract contract (target.variant in SYSTEM_EXTRACT);
-  3. the choke-point variant guard in search_candidates (after LLM#2,
-     next to the official-first guard) + the «Вариант-запрос:» rank note.
+  3. the choke-point variant guard in search_candidates (after LLM#2, next
+     to the official-first guard) + the «Вариант-запрос:» rank note
+     (RU: "Variant request:").
 
 Conventions follow tests/test_llm_search.py: BothubClient.chat_json is
 mocked with a side_effect returning ALREADY parsed dicts;
 services.llm_search.search_metadata is patched; no network. The this_track
 confident-match shortcut is disabled for the rank-path tests (its own
-tests live in test_llm_search.py) and exercised as the incident path in
+tests live in test_llm_search.py) and exercised as the shortcut path in
 its own test below.
 """
 import logging
@@ -38,7 +39,7 @@ pytestmark = pytest.mark.usefixtures("no_ytdlp_network")
 # ════ helpers ════
 
 def _extract_json(intent="this_track", target=None, queries=None):
-    """LLM#1 extract — a fake already-parsed answer."""
+    """LLM#1 extract - a fake already-parsed answer."""
     return {
         "intro": "Ищу редакт-версию трека...",
         "intent": intent,
@@ -52,7 +53,7 @@ def _extract_json(intent="this_track", target=None, queries=None):
 
 
 def _rank_json(scores, best_index=0):
-    """LLM#2 rank — scores is a list of (video_id, score) in ranked order."""
+    """LLM#2 rank - scores is a list of (video_id, score) in ranked order."""
     return {
         "ranked": [{"video_id": vid, "score": sc, "rationale": "ok"}
                    for vid, sc in scores],
@@ -65,8 +66,8 @@ def _rank_json(scores, best_index=0):
 
 
 def _way_i_are_pool():
-    """The incident pool: the official original plus slowed/sped-up fan
-    edits of the same record (distinct video_ids, plain channels)."""
+    """A pool with the official original plus slowed/sped-up fan edits of the
+    same record (distinct video_ids, plain channels)."""
     return [
         {"video_id": "v1", "title": "Timbaland - The Way I Are",
          "channel": "TimbalandVEVO", "duration": 250, "views": 90_000_000},
@@ -118,7 +119,7 @@ def test_is_variant_upload(title, channel, want):
 
 
 def test_variant_words_contract_shape():
-    """The FROZEN contract another agent imports: canonical variant keys ->
+    """The FROZEN contract that other modules import: canonical variant keys ->
     tuples of str markers; the canonical set is exactly the prompt's set."""
     assert set(VARIANT_WORDS) == {
         "slowed", "sped_up", "nightcore", "reverb", "remix",
@@ -130,7 +131,7 @@ def test_variant_words_contract_shape():
 
 def test_canonical_variant_folds_llm_answers():
     """target.variant answers (free-form) fold onto the canonical set;
-    junk/null normalize to '' — an unparseable variant never steers."""
+    junk/null normalize to '' - an unparseable variant never steers."""
     assert _canonical_variant("slowed") == "slowed"
     assert _canonical_variant("8d") == "nightcore"          # 8d -> nightcore
     assert _canonical_variant("8D Audio") == "nightcore"
@@ -145,24 +146,25 @@ def test_canonical_variant_folds_llm_answers():
 # ════ 2. the extract contract ════
 
 def test_system_extract_variant_lines():
-    """SYSTEM_EXTRACT carries the variant field + the ВАРИАНТ-МОДИФИКАТОР
-    rule (the full snapshot tripwires live in tests/test_mood_pipeline.py)."""
+    """SYSTEM_EXTRACT carries the variant field + the "ВАРИАНТ-МОДИФИКАТОР" rule
+    (RU: "VARIANT MODIFIER"; the full snapshot tripwires live in
+    tests/test_mood_pipeline.py)."""
     assert '"variant": "slowed|sped_up|nightcore|reverb|remix|acoustic|live|instrumental|extended|null"' \
         in SYSTEM_EXTRACT
     assert "ВАРИАНТ-МОДИФИКАТОР" in SYSTEM_EXTRACT
     assert 'сохрани модификатор в queries ("the way i are slowed")' in SYSTEM_EXTRACT
 
 
-# ════ 3. full this_track run: the incident pool ════
+# ════ 3. full this_track run: the pool of the case ════
 
 @pytest.mark.asyncio
 async def test_this_track_slowed_incident_rank_path(bothub_client):
-    """«timbaland the way i are slowed» (16.11): extract returns
-    target.variant=slowed; the pool is [official 0.95, slowed fan 0.6,
-    sped_up fan 0.5]. After the choke-point guard: slowed FIRST (its own
-    score, no boost), the official pressed under the weakest matching
-    (0.6 - 0.05), the foreign variant below the original, best on slowed.
-    The rank input also carried the «Вариант-запрос:» note."""
+    """«timbaland the way i are slowed»: extract returns target.variant=slowed;
+    the pool is [official 0.95, slowed fan 0.6, sped_up fan 0.5]. After the
+    choke-point guard: slowed FIRST (its own score, no boost), the official
+    pressed under the weakest matching (0.6 - 0.05), the foreign variant
+    below the original, best on slowed. The rank input also carries the
+    «Вариант-запрос:» (RU: "Variant request:") note."""
     captured = {}
 
     async def fake_chat(system, user, max_tokens=None, trace=None,
@@ -189,7 +191,7 @@ async def test_this_track_slowed_incident_rank_path(bothub_client):
     rank_msg = captured["llm-rank"][0]
     assert "Вариант-запрос: slowed (искомая редакт-версия, оригинал НЕ ответ)" \
         in rank_msg
-    assert "variant=slowed" not in rank_msg  # kept out of the Сигналы join
+    assert "variant=slowed" not in rank_msg  # kept out of the «Сигналы» (RU: "Signals") join
     # order: slowed first, original below it, foreign variant last
     assert [c.video_id for c in out.candidates] == ["v2", "v1", "v3"]
     assert out.candidates[out.best_index].video_id == "v2"
@@ -200,10 +202,10 @@ async def test_this_track_slowed_incident_rank_path(bothub_client):
 
 @pytest.mark.asyncio
 async def test_this_track_slowed_incident_shortcut_path(bothub_client):
-    """The REAL incident path: the official upload fuzzy-matches the target
+    """The shortcut path: the official upload fuzzy-matches the target
     perfectly, the confident-match shortcut fires (NO LLM#2 call) and would
-    deliver the original — the choke-point guard still flips the pool to
-    the requested slowed edit."""
+    deliver the original; the choke-point guard still flips the pool to the
+    requested slowed edit."""
     calls = []
 
     async def fake_chat(system, user, max_tokens=None, trace=None,
@@ -267,14 +269,14 @@ async def test_variant_requested_none_found_pool_unchanged(
                for r in caplog.records)
 
 
-# ════ 5. no variant: bit-for-bit previous behavior ════
+# ════ 5. no variant: the base behavior ════
 
 @pytest.mark.asyncio
 async def test_no_variant_official_first_still_wins(bothub_client):
-    """No variant named: nothing new fires. The official-first guard (F1
-    incident B) still demotes a fan copy scored ABOVE the official — the
-    original wins, best moves to it, and the rank input has NO
-    «Вариант-запрос:» line (this pins that the change broke nothing)."""
+    """No variant named: nothing variant-shaped fires. The official-first
+    guard still demotes a fan copy scored ABOVE the official: the original
+    wins, best moves to it, and the rank input has NO «Вариант-запрос:»
+    (RU: "Variant request:") line."""
     captured = {}
     entries = _way_i_are_pool()[:2] + [
         {"video_id": "v4", "title": "Timbaland - Give It To Me",
@@ -307,18 +309,18 @@ async def test_no_variant_official_first_still_wins(bothub_client):
     assert out.candidates[out.best_index].video_id == "v1"
 
 
-# ════ 6. variant miss fallback (16.11) ════
+# ════ 6. variant miss fallback ════
 #
-# Incident 16.11: «the weeknd blinding lights sped up» — variant=sped_up
-# recognized, the pool held NO sped-up upload, and the ranker (reading the
-# «оригинал НЕ ответ» note) zeroed every score and answered need_clarify
-# over a NON-EMPTY pool: the user got a circular «name the artist» ask
-# although he HAD named the artist. Owner product rule: a variant miss is
-# not a dead end — the edit may simply not exist on YouTube, so the
-# original ships as the closest fallback, with an honest intro note.
+# Failure shape: «the weeknd blinding lights sped up» with variant=sped_up
+# recognized and no sped-up upload in the pool. The ranker, reading the
+# «оригинал НЕ ответ» note (RU: "the original is NOT the answer"), zeroes
+# every score and answers need_clarify over a NON-EMPTY pool: the user gets
+# a circular «name the artist» ask although he HAS named the artist. Product
+# rule: a variant miss is not a dead end, the edit may not exist on YouTube,
+# so the original ships as the closest fallback, with an honest intro note.
 
 def _weeknd_extract(language="ru", variant="sped_up"):
-    """LLM#1 extract of the 16.11 incident; `language` steers the fallback
+    """LLM#1 extract of the variant-miss case; `language` steers the fallback
     note's RU/EN form (the note follows signals.language, like the other
     user-facing lines)."""
     return {
@@ -335,7 +337,7 @@ def _weeknd_extract(language="ru", variant="sped_up"):
 
 
 def _weeknd_pool():
-    """The incident pool: the official original plus a fan re-upload — NO
+    """The pool of the case: the official original plus a fan re-upload, NO
     sped-up upload (is_variant_upload -> None for both, no matching). The
     fan copy carries a year so the filter's _norm_title dedup keeps both
     entries (same normalized title = one candidate)."""
@@ -348,11 +350,12 @@ def _weeknd_pool():
 
 
 def _clarify_rank_json(vids, question):
-    """LLM#2 rank of the incident miss: every score zeroed (the ranker
-    obeyed «оригинал НЕ ответ») and a clarify asked INSTEAD of a verdict —
-    an EMPTY verdict, so the sec4 zeroed-rank guard does not eat the pool
-    and the rank's own clarify reaches the choke point over a NON-EMPTY
-    candidate list (the (a) form of the miss)."""
+    """LLM#2 rank of the variant miss: every score zeroed (the ranker obeyed
+    «оригинал НЕ ответ», RU: "the original is NOT the answer") and a clarify
+    asked INSTEAD of a verdict: an EMPTY verdict, so the strictly-zero
+    zeroed-rank guard does not eat the pool and the rank's own clarify
+    reaches the choke point over a NON-EMPTY candidate list (form (a) of
+    the miss)."""
     return {
         "ranked": [{"video_id": vid, "score": 0, "rationale": "не редакт"}
                    for vid in vids],
@@ -367,10 +370,11 @@ def _clarify_rank_json(vids, question):
 @pytest.mark.asyncio
 async def test_variant_miss_incident_clarify_converted_to_delivery(
         bothub_client, caplog):
-    """INCIDENT (a): rank zeroed all scores + need_clarify=true over a
-    non-empty pool -> the fallback converts the clarify into a delivery:
-    need_clarify=False, question dropped, candidates kept in their order
-    (the originals are already on top), honest RU note in the intro."""
+    """Form (a) of the miss: the rank zeroed all scores + need_clarify=true
+    over a non-empty pool -> the fallback converts the clarify into a
+    delivery: need_clarify=False, question dropped, candidates kept in
+    their order (the originals are already on top), honest RU note in the
+    intro."""
     async def fake_chat(system, user, max_tokens=None, trace=None,
                         gen_name="llm", model=None):
         if gen_name == "llm-extract":
@@ -423,7 +427,7 @@ async def test_variant_miss_note_english(bothub_client):
 
 @pytest.mark.asyncio
 async def test_variant_miss_delivered_pool_gets_note(bothub_client):
-    """Case (b): the pool is delivered (no clarify), no matching upload —
+    """Case (b): the pool is delivered (no clarify), no matching upload -
     the delivery stands exactly as ranked and the note is added."""
     async def fake_chat(system, user, max_tokens=None, trace=None,
                         gen_name="llm", model=None):
@@ -448,8 +452,8 @@ async def test_variant_miss_delivered_pool_gets_note(bothub_client):
 
 @pytest.mark.asyncio
 async def test_variant_match_found_no_note(bothub_client):
-    """Variant found (matching exists): bit-for-bit previous behavior —
-    NO fallback note (neither language), the intro is the extract's own."""
+    """Variant found (matching exists): NO fallback note (neither language),
+    the intro is the extract's own."""
     async def fake_chat(system, user, max_tokens=None, trace=None,
                         gen_name="llm", model=None):
         if gen_name == "llm-extract":
@@ -477,13 +481,13 @@ async def test_variant_match_found_no_note(bothub_client):
 @pytest.mark.asyncio
 async def test_no_variant_zeroed_clarify_previous_behavior(bothub_client):
     """No variant named: the fallback never fires, even on the zeroed-rank
-    clarify path (sec4 with a non-empty verdict) — previous behavior."""
+    clarify path (the strictly-zero guard with a non-empty verdict)."""
     async def fake_chat(system, user, max_tokens=None, trace=None,
                         gen_name="llm", model=None):
         if gen_name == "llm-extract":
             return _weeknd_extract(variant=None)
-        # verdict NON-empty + all scores 0: sec4 empties the pool and asks
-        # the shared empty-result clarify — the pre-fallback behavior
+        # verdict NON-empty + all scores 0: the strictly-zero guard empties
+        # the pool and asks the shared empty-result clarify
         return {
             "ranked": [{"video_id": "w1", "score": 0, "rationale": ""},
                        {"video_id": "w2", "score": 0, "rationale": ""}],
@@ -509,8 +513,8 @@ async def test_no_variant_zeroed_clarify_previous_behavior(bothub_client):
 
 @pytest.mark.asyncio
 async def test_variant_empty_pool_previous_empty_path(bothub_client):
-    """Variant requested but the pool is EMPTY: the honest empty path
-    stands (f3's clarify), no note — an empty fallback delivery would be
+    """Variant requested but the pool is EMPTY: the honest empty path stands
+    (the empty-result clarify), no note; an empty fallback delivery would be
     a lie."""
     async def fake_chat(system, user, max_tokens=None, trace=None,
                         gen_name="llm", model=None):
@@ -528,9 +532,8 @@ async def test_variant_empty_pool_previous_empty_path(bothub_client):
 
 
 async def test_variant_miss_zeroed_with_verdict_keeps_pool(bothub_client):
-    """(16.11 acceptance V1) sec4-обнуление С вердиктом больше не опустошает
-    пул при вариант-промахе — фолбэк доносит оригинал с честной пометкой
-    (инцидент blinding lights sped up шёл именно этим путём)."""
+    """A zeroed rank WITH a verdict does not empty the pool on a variant miss:
+    the fallback delivers the original with an honest note."""
     entries = [
         {"video_id": "w1", "title": "Blinding Lights 2020",
          "channel": "The Weeknd", "duration": 200, "views": 10 ** 9},
@@ -557,8 +560,9 @@ async def test_variant_miss_zeroed_with_verdict_keeps_pool(bothub_client):
 
 
 async def test_variant_zeroed_pool_kept_even_when_matching_exists(bothub_client):
-    """(acceptance r3, V1) ранжир обнулил пул при живом sped-up кандидате —
-    sec4 всё равно держит пул: вариант-гвард отсортирует его наверх."""
+    """The ranker zeroed the pool with a live sped-up candidate in it: the
+    strictly-zero guard still keeps the pool, the variant guard sorts the
+    candidate to the top."""
     entries = [
         {"video_id": "w1", "title": "Blinding Lights 2020",
          "channel": "The Weeknd", "duration": 200, "views": 10 ** 9},
@@ -590,8 +594,8 @@ async def test_variant_zeroed_pool_kept_even_when_matching_exists(bothub_client)
 
 
 async def test_variant_match_clears_ranker_clarify(bothub_client):
-    """(acceptance r4, V5/V6) редакт найден и возглавляет пул — вопрос
-    ранжира гасится: ответ существует, доставка лучше переспроса."""
+    """The edit is found and leads the pool: the ranker's clarify is
+    suppressed, the answer exists and a delivery beats another question."""
     entries = [
         {"video_id": "v1", "title": "smells like teen spirit (slowed)",
          "channel": "fan edits", "duration": 250, "views": 10 ** 6},

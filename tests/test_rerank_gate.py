@@ -1,23 +1,19 @@
-"""Порог почти нуля в rerank_pool (27.11.2026, коммит 6bc107e).
+"""Near-zero score gate in rerank_pool.
 
-Прод 25.11: повтор «Emotional Oranges - West Coast Love» на сайте. Уточнение
-пошло в rerank_pool (один вызов модели ранжирования по запасу прошлых
-кандидатов, без нового поиска на YouTube). Модель поставила всем десяти
-оценку 0.0 и написала, что оригинальная студийная запись среди кандидатов не
-найдена. Сайт показал запись виртуального концерта: при равных оценках
-порядок решает video_id, а идентификатор концерта начинается с дефиса и
-сортируется первым.
+Refinement re-ranks the pool left by the previous search with a single
+ranking model call and no new YouTube search. When the model scores every
+candidate at or near zero, the pool has nothing usable. Without a gate,
+equal scores leave the order to the video_id sort and an irrelevant
+candidate can come first.
 
-Теперь после сортировки стоит тот же порог, что в обычном поиске
-(_near_zero_scores: лучший скор строго ниже 0.25 И три следующих строго ниже
-0.05). Порог сработал: rerank_pool возвращает None, пишет в журнал строку
-«rerank pool: nothing usable» и ставит трейсу метку rerank-gate. None для
-обоих вызывающих (шов уточнения сайта и _handle_refine бота) означает полный
-поиск.
+The gate reuses the regular-search rule (_near_zero_scores: best score
+strictly below 0.25 and the next three strictly below 0.05). When it fires,
+rerank_pool returns None, logs "rerank pool: nothing usable" and tags the
+trace with rerank-gate. None sends both callers (the web refine seam and
+the bot _handle_refine) to a full search.
 
-Сеть на время каждого теста запрещена общей autouse-фикстурой _no_network
-(tests/conftest.py) на весь набор.
-Стиль как в tests/test_rank_id_repair.py.
+Network access is blocked by the autouse fixture _no_network
+(tests/conftest.py).
 """
 import copy
 import logging
@@ -34,15 +30,14 @@ from services.llm_search import Candidate, SearchOut, rerank_pool
 from services.tracing import SearchTrace
 
 _DESC = "Emotional Oranges - West Coast Love"
-_SHOW = "-CLoMjSil30"        # запись виртуального концерта: её показал сайт
+_SHOW = "-CLoMjSil30"        # video of a virtual show; it must not be shown
 _GATE_LOG = "rerank pool: nothing usable"
-_REUSE_LOG = "rerank pool: in="     # строка успешного ре-ранга
+_REUSE_LOG = "rerank pool: in="     # log line of a successful rerank
 
-# Ответ прода 25.11.2026 08:49:02 UTC: десять кандидатов в том порядке,
-# в каком их видела модель, и её ответ. Сохранённая копия ответа в файле
-# теста не используется. В трейсе
-# скрыты просмотры первых двух кандидатов (там округлённые заглушки), названия
-# двух последних восстановлены по идентификаторам из ответа модели.
+# Recorded ranking answer: ten candidates in the order the model saw them,
+# with the model's reply. The answer is inline, no stored copy is used.
+# Views of the first two candidates are rounded placeholders; the titles of
+# the last two are restored from the ids in the model's reply.
 _PROD = {
     "candidates": [
         {"video_id": "7QYH0ni7oGw", "title": "Lies You Tell",
@@ -103,7 +98,7 @@ _PROD_IDS = [c["video_id"] for c in _PROD["candidates"]]
 
 
 class _FakeObs:
-    """Дочернее наблюдение трейса (поколение модели, шаг)."""
+    """Child trace observation (model generation, step)."""
 
     def __init__(self, name, **kw):
         self.name, self.kw, self.finished, self.ended = name, kw, None, False
@@ -116,7 +111,7 @@ class _FakeObs:
 
 
 class _FakeRoot(_FakeObs):
-    """Корень трейса: копит обновления (метки идут через metadata)."""
+    """Trace root: collects updates (tags arrive through metadata)."""
 
     def __init__(self, name):
         super().__init__(name)
@@ -132,7 +127,7 @@ class _FakeRoot(_FakeObs):
 
 
 class _FakeClient:
-    """Подставной клиент для tracing.init(_inject=...): без сети и без SDK."""
+    """Fake client for tracing.init(_inject=...): no network, no SDK."""
 
     def __init__(self):
         self.traces = []
@@ -151,9 +146,9 @@ class _FakeClient:
 
 @pytest.fixture
 def traced():
-    """Настоящий SearchTrace над подставным клиентом (паттерн
-    tests/test_tracing.py). Метка web стоит так же, как её ставит шов сайта
-    до уточнения."""
+    """Real SearchTrace over the fake client (pattern as in
+    tests/test_tracing.py). The web tag is set the same way the web refine
+    seam sets it before refinement."""
     tracing.shutdown()
     fake = _FakeClient()
     assert tracing.init(_inject=fake) is True
@@ -168,14 +163,14 @@ def traced():
 
 @pytest.fixture
 def web_pipeline():
-    """Модуль сайта. В чистом клоне его кода нет: тесты сайта пропускаются."""
+    """Web pipeline module. It is absent in a clean clone, so the web tests are skipped."""
     return pytest.importorskip("web.pipeline")
 
 
 @pytest.fixture
 def search_calls(web_pipeline, monkeypatch):
-    """Подмена полного поиска search_candidates (полная сигнатура движка):
-    фиксирует вызовы, отдаёт результат со студийной записью наверху."""
+    """Stub for the full search_candidates (full engine signature): records
+    calls and returns a result with the studio recording on top."""
     calls = []
 
     async def fake_search(description, bothub, context=None, excluded_ids=None,
@@ -191,22 +186,23 @@ def search_calls(web_pipeline, monkeypatch):
 
 @pytest.fixture
 async def web_pipe(web_pipeline, monkeypatch, fake_config):
-    """Пайплайн сайта напрямую, без приложения.
+    """Web pipeline built directly, without the application.
 
-    В tests/web/test_refine_pool.py шов гоняется через TestClient и
-    create_app(): lifespan читает .env (WebPipeline.from_env зовёт
-    _build_config с load_dotenv) и открывает SQLite. Этот файл лежит вне
-    tests/web, autouse-фикстуры той папки (WEB_DATA_DIR во временную папку,
-    пустые LANGFUSE_*) на него не действуют. Поэтому пайплайн собран на
-    fake_config: тот же WebPipeline.search с refine=True, но без .env и без
-    баз. Каскад карточки заменён на молчание."""
+    tests/web/test_refine_pool.py drives the seam through TestClient and
+    create_app(): the lifespan reads .env (WebPipeline.from_env calls
+    _build_config with load_dotenv) and opens SQLite. This file lies outside
+    tests/web, so the autouse fixtures of that folder (WEB_DATA_DIR in a
+    temporary directory, empty LANGFUSE_*) do not apply to it. The pipeline
+    is built on fake_config instead: the same WebPipeline.search with
+    refine=True, but without .env and without databases. The card cascade
+    is replaced with a no-op."""
     import services.llm_search as llm_ns
     import services.search as search_ns
 
-    # Конструктор ставит на весь процесс тап живой очереди кандидатов
-    # (перезаписывает services.search._extract_one и search_metadata движка).
-    # Регистрируем эти имена в monkeypatch заранее: после теста процесс
-    # вернётся в прежнее состояние.
+    # The constructor installs a process-wide tap on the live candidate queue
+    # (it overwrites services.search._extract_one and the engine's
+    # search_metadata). Register these names with monkeypatch first so that
+    # the process is restored after the test.
     for owner, name in ((web_pipeline, "_cand_tap_installed"),
                         (web_pipeline, "_CAND_EXTRACT_ONE_ORIG"),
                         (search_ns, "_extract_one"), (search_ns, "_msm_cand_orig"),
@@ -226,11 +222,10 @@ async def web_pipe(web_pipeline, monkeypatch, fake_config):
 
 @pytest.fixture
 def bot_msg(monkeypatch, fake_config):
-    """Сообщение в бота по образцу _drive_message из
-    tests/test_handler_anchor.py: MagicMock update и context над настоящими
-    словарями. Защита от повторов и счётчики лимитов чистые: иначе запись о
-    повторе из чужого теста или счётчики девелоперской базы остановят путь
-    до поиска."""
+    """Bot message built like _drive_message in tests/test_handler_anchor.py:
+    MagicMock update and context over real dicts. The duplicate guard and the
+    limit counters are clean: a repeat record from another test or counters
+    of a local database would stop the path to the search."""
     update = MagicMock()
     update.effective_user = User(id=_UID, is_bot=False, first_name="Test")
     update.effective_chat = MagicMock()
@@ -251,22 +246,22 @@ def bot_msg(monkeypatch, fake_config):
     return update, context, status
 
 
-# ---------- помощники ----------
+# ---------- helpers ----------
 
 def _prod_pool() -> list:
-    """Запас кандидатов прода в виде Candidate."""
+    """Recorded candidate pool as Candidate objects."""
     return [Candidate(c["video_id"], c["title"], c["channel"], c["duration"],
                       c["views"], is_noise=c["is_noise"])
             for c in _PROD["candidates"]]
 
 
 def _prod_rank() -> dict:
-    """Свежая копия ответа прода: _clean_rank_ids правит словарь на месте."""
+    """Fresh copy of the recorded answer: _clean_rank_ids edits the dict in place."""
     return copy.deepcopy(_PROD["rank"])
 
 
 def _rank(scored) -> dict:
-    """Ответ модели из пар (video_id, score)."""
+    """Model answer built from (video_id, score) pairs."""
     return {
         "ranked": [{"video_id": vid, "score": sc, "rationale": "ok"}
                    for vid, sc in scored],
@@ -279,44 +274,44 @@ def _rank(scored) -> dict:
 
 
 def _pool(n: int) -> list:
-    """Синтетический запас: n загрузок, идентификаторы synth000001 и дальше."""
+    """Synthetic pool: n uploads with ids synth000001 and up."""
     return [Candidate(f"synth0000{i:02d}", f"Artist - Track {i}", "Artist - Topic",
                       200, 1000) for i in range(1, n + 1)]
 
 
 def _synth(scored) -> dict:
-    """Ответ модели на синтетический запас: scored = [(номер кандидата, оценка)]."""
+    """Model answer for the synthetic pool: scored = [(candidate number, score)]."""
     return _rank([(f"synth0000{i:02d}", sc) for i, sc in scored])
 
 
 def _prompt_ids(prompt: str) -> list:
-    """Идентификаторы кандидатов в том порядке, в каком их увидела модель."""
+    """Candidate ids in the order the model saw them."""
     return [line.split("video_id=", 1)[1].split(" |", 1)[0]
             for line in prompt.splitlines() if "video_id=" in line]
 
 
 async def _rerank(bothub, pool, answer, **kw):
-    """rerank_pool над запасом с ответом модели (answer = словарь ответа или
-    None = модель промолчала). Возвращает (результат, мок chat_json)."""
+    """rerank_pool over the pool with a model answer (answer: answer dict, or
+    None when the model is silent). Returns (result, chat_json mock)."""
     with patch.object(bothub, "chat_json") as mock_chat:
         mock_chat.return_value = answer
         out = await rerank_pool(_DESC, bothub, pool, intent="this_track", **kw)
     return out, mock_chat
 
 
-# Первый поиск показал карточку, её отвергли; за ней в запасе десять
-# кандидатов прода. Какую карточку отвергли на проде, в трейсе не видно: здесь
-# она исключается до вызова модели, и модель видит ровно тех десять.
+# The first search showed a card and the user rejected it; ten recorded
+# candidates follow it in the pool. The rejected card is excluded before the
+# model call, so the model sees exactly those ten.
 _REJECTED = "reject00001"
-_STUDIO = "studi000001"      # студийная запись: победитель полного поиска
+_STUDIO = "studi000001"      # studio recording: the winner of the full search
 
 _UID = 123
-_CHAT = 4463                # свой чат: защита от повторов помнит чат и текст
+_CHAT = 4463                # own chat id: the duplicate guard keys on chat and text
 _COMMENT = "нужна оригинальная студийная версия"
 
 
 def _first_search_out() -> SearchOut:
-    """Результат первого поиска: показанная карточка наверху, за ней запас."""
+    """First search result: the shown card on top, then the pool."""
     shown = Candidate(_REJECTED, "Emotional Oranges - West Coast Love (Lyric Video)",
                       "EO Fans", 214, 12000, 0.8)
     return SearchOut(intent="this_track", signals={}, queries=[_DESC], assoc=[],
@@ -325,7 +320,7 @@ def _first_search_out() -> SearchOut:
 
 
 def _full_out() -> SearchOut:
-    """Результат полного поиска: наверху студийная запись."""
+    """Full search result: the studio recording on top."""
     return SearchOut(intent="this_track", signals={}, queries=[_DESC], assoc=[],
                      candidates=[
                          Candidate(_STUDIO, "Emotional Oranges - West Coast Love",
@@ -336,11 +331,12 @@ def _full_out() -> SearchOut:
                      best_index=0, confidence="high")
 
 
-# ---------- 1. ответ прода ----------
+# ---------- recorded answer ----------
 
 async def test_prod_answer_returns_none_and_calls_the_model_once(bothub_client):
-    """Десять нулей из прода: порог сработал, rerank_pool вернул None, модель
-    звалась ровно один раз и видела тех десять кандидатов в порядке трейса."""
+    """Ten zeros of the recorded answer: the gate fires, rerank_pool returns
+    None, the model is called exactly once and sees the ten candidates in the
+    recorded order."""
     out, mock_chat = await _rerank(bothub_client, _prod_pool(), _prod_rank())
 
     assert out is None
@@ -350,10 +346,11 @@ async def test_prod_answer_returns_none_and_calls_the_model_once(bothub_client):
 
 
 async def test_without_the_gate_the_prod_pool_picks_the_virtual_show(bothub_client):
-    """Картина до правки: тот же ответ, порог выключен. Подмена
-    _near_zero_scores действует и на rerank_pool: порог стоит именно на общей
-    функции обычного поиска. Все оценки равны, порядок решает video_id, дефис
-    в идентификаторе концерта сортируется раньше цифр и букв."""
+    """Same answer with the gate off: the virtual show wins. The patch of
+    _near_zero_scores also affects rerank_pool, so the gate sits on the
+    function shared with the regular search. All scores are equal, the order
+    is decided by video_id, and the hyphen in the show id sorts before digits
+    and letters."""
     with patch("services.llm_search._near_zero_scores", return_value=False):
         out, _ = await _rerank(bothub_client, _prod_pool(), _prod_rank())
 
@@ -361,22 +358,22 @@ async def test_without_the_gate_the_prod_pool_picks_the_virtual_show(bothub_clie
     assert out.candidates[out.best_index].video_id == _SHOW
 
 
-# ---------- 2. почти ноль, 5. границы, 7. строка журнала ----------
+# ---------- near-zero top, bounds, log line ----------
 
 @pytest.mark.parametrize("scored, best, nxt", [
     ([(1, 0.07), (2, 0.0), (3, 0.0), (4, 0.0)],
-     "0.07", "[0.0, 0.0, 0.0]"),                          # лучший 0.07, остальные нули
+     "0.07", "[0.0, 0.0, 0.0]"),                          # best 0.07, the rest zeros
     ([(1, 0.0), (2, 0.04), (3, 0.24), (4, 0.04), (5, 0.04)],
-     "0.24", "[0.04, 0.04, 0.04]"),        # лучший 0.24, три следующих по 0.04
+     "0.24", "[0.04, 0.04, 0.04]"),        # best 0.24, next three 0.04 each
     ([(1, 0.15), (2, 0.0), (3, 0.0), (4, 0.0)],
-     "0.15", "[0.0, 0.0, 0.0]"),                    # кейс 14.11, Pendulum «9,000 Miles»
+     "0.15", "[0.0, 0.0, 0.0]"),                    # best 0.15, the rest zeros
     ([(1, 0.07), (2, 0.0), (3, 0.0)],
-     "0.07", "[0.0, 0.0]"),                                 # минимальный запас из трёх
+     "0.07", "[0.0, 0.0]"),                                 # smallest pool, three candidates
 ], ids=["best-0.07", "best-0.24-next-0.04", "pendulum-0.15", "pool-of-three"])
 async def test_near_zero_top_returns_none(bothub_client, caplog, scored, best, nxt):
-    """Верх мёртв целиком: None, модель звалась один раз, в журнале строка
-    порога с лучшим скором и тремя следующими. Во втором случае порядок
-    ответа модели не сортирован: порог смотрит на отсортированные оценки."""
+    """The whole top is dead: None, one model call, and a gate line in the
+    log with the best score and the next three. The second case has the
+    model answer unsorted: the gate looks at sorted scores."""
     with caplog.at_level(logging.INFO, logger="bot.llm_search"):
         out, mock_chat = await _rerank(bothub_client, _pool(len(scored)), _synth(scored))
 
@@ -385,16 +382,17 @@ async def test_near_zero_top_returns_none(bothub_client, caplog, scored, best, n
     gate = [r.getMessage() for r in caplog.records
             if r.getMessage().startswith(_GATE_LOG)]
     assert gate == [f"{_GATE_LOG} (best={best}, next {nxt}) -> full search"]
-    assert _REUSE_LOG not in caplog.text          # строка успешного ре-ранга не пишется
+    assert _REUSE_LOG not in caplog.text          # no rerank success line is logged
 
 
 @pytest.mark.parametrize("scored, winner, score", [
-    ([(1, 0.25), (2, 0.0), (3, 0.0), (4, 0.0)], "synth000001", 0.25),   # лучший ровно 0.25
-    ([(1, 0.10), (2, 0.05), (3, 0.0), (4, 0.0)], "synth000001", 0.10),   # следующий ровно 0.05
+    ([(1, 0.25), (2, 0.0), (3, 0.0), (4, 0.0)], "synth000001", 0.25),   # best exactly 0.25
+    ([(1, 0.10), (2, 0.05), (3, 0.0), (4, 0.0)], "synth000001", 0.10),   # next exactly 0.05
 ], ids=["best-equals-0.25", "next-equals-0.05"])
 async def test_gate_bounds_are_strict(bothub_client, caplog, scored, winner, score):
-    """Сверено с _near_zero_scores: сравнения строгие (лучший < 0.25, каждый
-    из трёх следующих < 0.05), ровно на границе порог не срабатывает."""
+    """Matches _near_zero_scores: the comparisons are strict (best < 0.25,
+    each of the next three < 0.05), so exactly on the bound the gate does not
+    fire."""
     with caplog.at_level(logging.INFO, logger="bot.llm_search"):
         out, _ = await _rerank(bothub_client, _pool(4), _synth(scored))
 
@@ -404,11 +402,12 @@ async def test_gate_bounds_are_strict(bothub_client, caplog, scored, winner, sco
     assert _GATE_LOG not in caplog.text and _REUSE_LOG in caplog.text
 
 
-# ---------- 3. живой сосед, 4. один хороший ----------
+# ---------- living neighbor, one good candidate ----------
 
 async def test_living_neighbor_lifts_the_gate(bothub_client, caplog):
-    """Лучший 0.10 ниже порога, но следом живой 0.40: верх живой, отдаём как
-    раньше. Победитель тот, у кого 0.40 (в ответе модели он третий)."""
+    """Best 0.10 is under the bound, but an alive 0.40 neighbor follows: the
+    top is alive and the result is returned as before. The winner is the
+    0.40 candidate (third in the model answer)."""
     with caplog.at_level(logging.INFO, logger="bot.llm_search"):
         out, _ = await _rerank(bothub_client, _pool(5),
                                _synth([(1, 0.10), (2, 0.0), (3, 0.40), (4, 0.0)]))
@@ -420,7 +419,7 @@ async def test_living_neighbor_lifts_the_gate(bothub_client, caplog):
 
 
 async def test_one_good_candidate_passes(bothub_client):
-    """Один хороший (0.9) среди нулей: возвращается результат, лучший он."""
+    """One good candidate (0.9) among zeros: a result is returned and it is the best one."""
     out, mock_chat = await _rerank(bothub_client, _pool(4),
                                    _synth([(1, 0.0), (2, 0.0), (3, 0.9), (4, 0.0)]))
 
@@ -431,10 +430,10 @@ async def test_one_good_candidate_passes(bothub_client):
         "synth000003", "synth000001", "synth000002", "synth000004"]
 
 
-# ---------- 6. метка трейса ----------
+# ---------- trace tag ----------
 
 async def test_gate_tags_the_trace(traced, bothub_client):
-    """Порог сработал: метка rerank-gate добавляется к прежним меткам."""
+    """Gate fired: the rerank-gate tag is added to the existing tags."""
     trace, root = traced
     out, _ = await _rerank(bothub_client, _prod_pool(), _prod_rank(), trace=trace)
 
@@ -443,7 +442,7 @@ async def test_gate_tags_the_trace(traced, bothub_client):
 
 
 async def test_no_gate_tag_without_the_gate(traced, bothub_client):
-    """Порог не сработал: метки прежние, rerank-gate нет."""
+    """Gate did not fire: the tags stay as they were, no rerank-gate."""
     trace, root = traced
     out, _ = await _rerank(bothub_client, _pool(4),
                            _synth([(1, 0.0), (2, 0.0), (3, 0.9), (4, 0.0)]),
@@ -455,8 +454,8 @@ async def test_no_gate_tag_without_the_gate(traced, bothub_client):
 
 async def test_silent_model_is_none_without_the_gate_signs(traced, bothub_client,
                                                            caplog):
-    """Модель промолчала: тоже None (прежнее поведение), но это не порог:
-    ни строки в журнале, ни метки."""
+    """Silent model: also None, but this is not the gate: no log line and
+    no tag."""
     trace, root = traced
     with caplog.at_level(logging.INFO, logger="bot.llm_search"):
         out, mock_chat = await _rerank(bothub_client, _prod_pool(), None, trace=trace)
@@ -466,11 +465,12 @@ async def test_silent_model_is_none_without_the_gate_signs(traced, bothub_client
     assert root.updated.get("metadata") == {"tags": ["web"]}
 
 
-# ---------- 9. исключения до вызова модели ----------
+# ---------- exclusions before the model call ----------
 
 async def test_excluded_ids_never_reach_the_model(bothub_client):
-    """Исключения вычитаются до вызова модели: отвергнутый кандидат не попадает
-    ни в текст запроса (остальные перенумерованы с нуля), ни в результат."""
+    """Exclusions are subtracted before the model call: the rejected
+    candidate appears neither in the prompt (the rest are renumbered from
+    zero) nor in the result."""
     excluded = "9IfPc0MxPUA"
     kept = [v for v in _PROD_IDS if v != excluded]
     out, mock_chat = await _rerank(
@@ -488,12 +488,13 @@ async def test_excluded_ids_never_reach_the_model(bothub_client):
     assert out.candidates[out.best_index].video_id == kept[0]
 
 
-# ---------- 8а. сайт: шов уточнения уходит в полный поиск ----------
+# ---------- web: the refine seam runs a full search ----------
 
 async def test_web_refine_seam_runs_full_search_when_rerank_returns_none(
         web_pipeline, web_pipe, search_calls, monkeypatch):
-    """Шов уточнения сайта: rerank_pool вернул None = вызван полный поиск
-    search_candidates, ответ собран из его результата, пул сессии переписан."""
+    """Web refine seam: rerank_pool returned None, so the full
+    search_candidates is called, the response is built from its result and
+    the session pool is rewritten."""
     rerank_calls = []
 
     async def fake_rerank(description, bothub, pool, excluded_ids=None,
@@ -510,11 +511,11 @@ async def test_web_refine_seam_runs_full_search_when_rerank_returns_none(
     resp = await web_pipe.search(_DESC, exclude=_REJECTED, session_id=sid,
                                  refine=True)
 
-    # уточнение дошло до ре-ранга запаса минус отвергнутая карточка
+    # the refinement reached the rerank with the pool minus the rejected card
     assert rerank_calls == [{
         "description": _DESC, "intent": "this_track",
         "excluded_ids": {_REJECTED}, "pool": _PROD_IDS}]
-    # и ушло в полный поиск с теми же исключениями
+    # and went to the full search with the same exclusions
     assert search_calls == [{"description": _DESC, "excluded_ids": {_REJECTED}}]
     assert resp["status"] == "ok" and resp["card"]["video_id"] == _STUDIO
     assert web_pipeline._refine_pools[sid][0][0]["video_id"] == _STUDIO
@@ -525,10 +526,10 @@ async def test_web_refine_seam_runs_full_search_when_rerank_returns_none(
 async def test_web_refine_with_the_prod_answer(web_pipeline, web_pipe,
                                                search_calls, monkeypatch, caplog,
                                                gate_off):
-    """Сквозной повтор прода через шов уточнения сайта: настоящий rerank_pool,
-    ответ модели из трейса. С порогом сайт уходит в полный поиск и показывает
-    его победителя. Без порога (код до правки) показывает виртуальный
-    концерт, полного поиска нет."""
+    """Recorded answer end to end through the web refine seam: the real
+    rerank_pool and the recorded model answer. With the gate the site runs a
+    full search and shows its winner. Without the gate it shows the virtual
+    show and no full search runs."""
     model_calls = []
 
     async def fake_chat(system, user, max_tokens=2000, trace=None,
@@ -546,8 +547,8 @@ async def test_web_refine_with_the_prod_answer(web_pipeline, web_pipe,
         resp = await web_pipe.search(_DESC, exclude=_REJECTED, session_id=sid,
                                      refine=True)
 
-    # модель звалась ровно один раз, только ранжирование запаса, с десятью
-    # кандидатами прода
+    # one model call, reranking of the pool only, with the ten recorded
+    # candidates
     assert [gen for gen, _ in model_calls] == ["llm-rerank"]
     assert _prompt_ids(model_calls[0][1]) == _PROD_IDS
     assert resp["status"] == "ok"
@@ -562,10 +563,10 @@ async def test_web_refine_with_the_prod_answer(web_pipeline, web_pipe,
         assert _GATE_LOG in caplog.text
 
 
-# ---------- 8б. бот: _handle_refine уходит в полный поиск ----------
+# ---------- bot: _handle_refine runs a full search ----------
 
 def _combined() -> str:
-    """Описание уточнения: исходный запрос и правка пользователя."""
+    """Refinement description: the original query and the user's correction."""
     return (f"ORIGINAL_QUERY: {_DESC}\n\n"
             f"REFINEMENT: {_COMMENT}\n\n"
             "(REFINEMENT корректирует ORIGINAL_QUERY; при конфликте приоритет "
@@ -573,9 +574,9 @@ def _combined() -> str:
 
 
 def _refine_state(rejected=()) -> dict:
-    """Состояние уточнения, каким его собирает колбэк «Уточнить» на карточке
-    (bot/handler.py, kind == "rf"): исходный запрос, отвергнутые
-    идентификаторы и запас первого поиска."""
+    """Refinement state as built by the refine callback of the card
+    (bot/handler.py, kind == "rf"): original query, rejected ids and the
+    pool of the first search."""
     return {"query_id": 7, "desc": _DESC, "rejected_ids": set(rejected),
             "ts": time.monotonic(),
             "candidates": _first_search_out().candidates,
@@ -584,9 +585,9 @@ def _refine_state(rejected=()) -> dict:
 
 async def test_bot_refine_runs_full_search_when_rerank_returns_none(
         fake_config, bot_msg, monkeypatch):
-    """_handle_refine: rerank_pool вернул None = вызван _do_search (полный
-    поиск) с объединённым описанием и исключениями, пользователю уходит его
-    результат."""
+    """_handle_refine: rerank_pool returned None, so _do_search (full
+    search) is called with the combined description and the exclusions, and
+    its result goes to the user."""
     update, context, status = bot_msg
     rerank = AsyncMock(return_value=None)
     do_search = AsyncMock(return_value=_full_out())
@@ -599,25 +600,25 @@ async def test_bot_refine_runs_full_search_when_rerank_returns_none(
 
     await handler._handle_refine(update, context, _COMMENT, _refine_state({_REJECTED}))
 
-    # ранжирование запаса было, с теми же исключениями
+    # the pool was reranked, with the same exclusions
     assert rerank.await_count == 1
     assert rerank.await_args.args[0] == _combined()
     assert rerank.await_args.kwargs["excluded_ids"] == {_REJECTED}
-    # полный поиск: тот же чат, тот же статус, то же описание, те же исключения
+    # full search: same update, same status, same description, same exclusions
     do_search.assert_awaited_once()
     call = do_search.await_args
     assert call.args == (update, context, status, _combined())
     assert call.kwargs == {"excluded_ids": {_REJECTED}}
-    # пользователю ушёл результат полного поиска
+    # the result of the full search went to the user
     finish.assert_awaited_once()
     assert finish.await_args.args[3] is do_search.return_value
 
 
 async def test_bot_refine_closes_the_pool_trace_when_rerank_gives_up(
         fake_config, bot_msg, monkeypatch):
-    """(27.11) Когда rerank_pool вернул None, трейс пути по запасу закрыт
-    решением pool-degraded, а не брошен открытым в Langfuse: полный поиск
-    ниже идёт под своим собственным трейсом. Без закрытия список пуст."""
+    """When rerank_pool returns None, the trace of the pool path is finished
+    with the decision pool-degraded instead of staying open: the full search
+    below runs under its own trace. Without the finish the list is empty."""
     update, context, status = bot_msg
     closed = []
 
@@ -642,11 +643,11 @@ async def test_bot_refine_closes_the_pool_trace_when_rerank_gives_up(
                          ids=["with-gate", "gate-off-before-the-fix"])
 async def test_bot_refine_with_the_prod_answer(fake_config, bothub_client, bot_msg,
                                                monkeypatch, caplog, gate_off):
-    """Сквозной повтор прода через handle_message: настоящий rerank_pool,
-    ответ модели из трейса, настоящий _do_search (подменён только
-    search_candidates). С порогом бот уходит в полный поиск и отдаёт его
-    результат. Без порога (код до правки) отдаёт виртуальный концерт,
-    полного поиска нет."""
+    """Recorded answer end to end through handle_message: the real
+    rerank_pool, the recorded model answer and the real _do_search (only
+    search_candidates is stubbed). With the gate the bot runs a full search
+    and returns its result. Without the gate it returns the virtual show and
+    no full search runs."""
     update, context, _status = bot_msg
     context.bot_data["bothub"] = bothub_client
     context.chat_data["refine"] = _refine_state({_REJECTED})
@@ -666,12 +667,12 @@ async def test_bot_refine_with_the_prod_answer(fake_config, bothub_client, bot_m
         chat.return_value = _prod_rank()
         await handler.handle_message(update, context)
 
-    # модель звалась один раз, только ранжирование запаса, с десятью кандидатами прода
+    # one model call, reranking of the pool only, with the ten recorded candidates
     assert chat.await_count == 1
     assert chat.await_args.kwargs["gen_name"] == "llm-rerank"
     assert _prompt_ids(chat.await_args.args[1]) == _PROD_IDS
     finish.assert_awaited_once()
-    delivered = finish.await_args.args[3]        # SearchOut, ушедший пользователю
+    delivered = finish.await_args.args[3]        # SearchOut sent to the user
     if gate_off:
         search.assert_not_awaited()
         assert delivered.candidates[delivered.best_index].video_id == _SHOW

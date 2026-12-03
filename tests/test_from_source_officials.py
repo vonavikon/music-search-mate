@@ -1,12 +1,12 @@
-"""Tests for the 16.11 officials work (2026-11-16) in FromSourcePipeline
-plus the variant-aware should_auto_download.
+"""Tests for the officials work in FromSourcePipeline plus the variant-aware
+should_auto_download.
 
-Prod case 16.11: «песня где гимли и арагон бегут по горам» — the sonar
-ground HAD the answer (Howard Shore "The Riders of Rohan") with sure=false,
-but the deployed llm_search._sonar_ground keeps sure-only answers, so the
-guess was dropped; the soundtrack seed is sure-only too; discovery ran on
-descriptive queries, fan rips with film footage (TheLotrTV, jediking12)
-won, and the user got "videos". The contracts under test:
+Failure shape: a scene described in words (Gimli and Aragorn running through
+the mountains) asks for a soundtrack song. The sonar ground can hold the
+answer (Howard Shore "The Riders of Rohan") with sure=false, but
+llm_search._sonar_ground keeps sure-only answers and the soundtrack seed is
+sure-only too; discovery then runs on descriptive queries and fan rips with
+film footage (TheLotrTV, jediking12) win. The contracts under test:
 
   - UNSURE GROUND PROBE (before the ytsearch): on a ground-MISS,
     SOURCE-LESS, plain (non-analog) from_source search, ONE tolerant sonar
@@ -16,19 +16,18 @@ won, and the user got "videos". The contracts under test:
     owns sure answers); errors/garbage change nothing. The probe phrase is
     strictly a ytsearch query: never saved into the source-fact cache.
   - OFFICIALS-ONLY GATE (after the rank tail, the scene-clip demotion and
-    the fact-stop — the last guard before delivery): a plain from_source
+    the fact-stop: the last guard before delivery): a plain from_source
     pool with ZERO official-quality candidates ("- Topic" channel / VEVO
     channel / "Official" title / channel == the candidate's canonical
-    artist / a known soundtrack label channel) does NOT deliver — the
-    honest clarify («...фанатские рипы...», EN by signals.language),
-    reference.source preserved. ONE official anywhere in the pool delivers
-    as today; an EMPTY pool keeps the previous empty path (NOT a clarify);
-    the analog chain (rank_intent="similar") is never gated.
+    artist / a known soundtrack label channel) does NOT deliver; the user
+    gets the honest clarify («...фанатские рипы...», RU: "...fan rips...",
+    EN by signals.language) and reference.source is preserved. ONE official
+    anywhere in the pool delivers; an EMPTY pool keeps its empty path (NOT
+    a clarify); the analog chain (rank_intent="similar") is never gated.
   - VARIANT-AWARE AUTO-DOWNLOAD: want_variant set + a NON-variant best
     candidate -> False (the original never downloads silently under a
-    variant ask); want_variant empty, a variant candidate, or the
-    llm_search.is_variant_upload helper not landed yet -> the previous
-    threshold behavior.
+    variant ask); want_variant empty, a variant candidate, or a missing
+    llm_search.is_variant_upload helper -> the threshold behavior.
 
 Mocking follows tests/test_from_source_factstop.py: BothubClient.chat_json
 patched on the bothub_client fixture (dispatched by gen_name),
@@ -59,9 +58,9 @@ pytestmark = pytest.mark.usefixtures("no_ytdlp_network")
 # ════ helpers (the test_from_source_factstop.py patterns) ════
 
 def _extract_json(queries=None, source=None, lang="ru"):
-    """LLM#1 extract — a fake parsed dict (from_source flavor). source lands
+    """LLM#1 extract: a fake parsed dict (from_source flavor). source lands
     in extract["reference"]["source"] (the anchor carry point the fact-stop
-    gate reads; None = the source-less 16.11 incident shape)."""
+    gate reads; None = the source-less shape)."""
     extract = {
         "intro": "Ищем: трек из фильма.",
         "intent": "from_source",
@@ -80,7 +79,7 @@ def _extract_json(queries=None, source=None, lang="ru"):
 
 def _rank_json(ranked=None, best_index=0, confidence="high",
                need_clarify=False, clarify_question=""):
-    """LLM#2 rank — a fake parsed dict; defaults keep BOTH the fact-stop off
+    """LLM#2 rank - a fake parsed dict; defaults keep BOTH the fact-stop off
     (best 0.9 >= 0.4 with non-low confidence -> no verification call) and a
     confident delivery shape."""
     if ranked is None:
@@ -95,9 +94,9 @@ def _rank_json(ranked=None, best_index=0, confidence="high",
 
 
 def _fan_pool():
-    """The 16.11 incident pool: fan rips with film footage only — no
-    Topic/VEVO/Official-title/label channel anywhere (scene words in titles
-    are deliberate: they are what fan rips look like)."""
+    """A pool of pure fan rips with film footage only: no Topic, VEVO,
+    Official-title or label channel anywhere (scene words in titles are
+    deliberate: they are what fan rips look like)."""
     return [
         {"video_id": "f1", "title": "CR - The Riders of Rohan (film scene)",
          "channel": "TheLotrTV", "duration": 250, "views": 900000},
@@ -109,7 +108,7 @@ def _fan_pool():
 
 
 def _topic_led_pool():
-    """One official YouTube Music upload plus the fan rips — the pool the
+    """One official YouTube Music upload plus the fan rips - the pool the
     probe/seed recovery is expected to produce."""
     return [
         {"video_id": "t1", "title": "The Riders of Rohan",
@@ -136,8 +135,8 @@ def _label_pool():
 
 
 class _StoreStub:
-    """Source-fact cache stub counting reads/writes (the П3 contract,
-    the test_from_source_pipeline.py pattern)."""
+    """Source-fact cache stub counting reads/writes (the
+    test_from_source_pipeline.py pattern)."""
 
     def __init__(self, cached=None):
         self.cached = cached
@@ -225,12 +224,12 @@ _PROBE_PHRASE = "Howard Shore - The Riders of Rohan"
 @pytest.mark.asyncio
 async def test_probe_unsure_guess_leads_queries_and_stays_out_of_fact_cache(
         bothub_client, caplog):
-    """The 16.11 incident: ground-concrete EMPTY (the sure-only filter
-    dropped the unsure guess), no source name, no analog marker -> ONE
-    tolerant probe call; the guess becomes queries[0] before the descriptive
-    LLM queries, the delivery runs normally, and the source-fact store saw
-    a READ (the ground path consulted it) but ZERO writes — the probe is
-    strictly a ytsearch query and never pins a fact."""
+    """Ground-concrete EMPTY (the sure-only filter drops the unsure guess),
+    no source name, no analog marker -> ONE tolerant probe call; the guess
+    becomes queries[0] before the descriptive LLM queries, the delivery runs
+    normally, and the source-fact store saw a READ (the ground path
+    consulted it) but ZERO writes: the probe is strictly a ytsearch query
+    and never pins a fact."""
     bothub_client._sonar_model = "sonar"
     store = _StoreStub(cached=None)
     with caplog.at_level(logging.INFO, logger="bot.llm_search"):
@@ -246,7 +245,7 @@ async def test_probe_unsure_guess_leads_queries_and_stays_out_of_fact_cache(
     # the guessed phrase LEADS discovery, the descriptive queries follow
     assert captured["queries"][0] == _PROBE_PHRASE
     assert "lotr gimli aragorn mountains music" in captured["queries"]
-    # the fact cache: consulted (the ground's own path), never written —
+    # the fact cache: consulted (the ground's own path), never written -
     # neither by the missed ground nor by the probe
     assert store.get_calls
     assert store.save_calls == []
@@ -255,7 +254,7 @@ async def test_probe_unsure_guess_leads_queries_and_stays_out_of_fact_cache(
     assert not (out.reference.get("artist") or "")
     assert not (out.reference.get("track") or "")
     # normal delivery (the Topic upload in the pool keeps the officials gate
-    # asleep — that is the probe's whole point)
+    # asleep - that is the probe's whole point)
     assert out.candidates and not out.need_clarify
     assert any("unsure ground probe query: added" in r.message
                for r in caplog.records)
@@ -264,7 +263,7 @@ async def test_probe_unsure_guess_leads_queries_and_stays_out_of_fact_cache(
 @pytest.mark.asyncio
 async def test_probe_failure_leaves_queries_unchanged(bothub_client):
     """A raising probe call (timeout/outage shape) never breaks the search
-    and never touches the query list — the auxiliary doctrine."""
+    and never touches the query list - the auxiliary doctrine."""
     bothub_client._sonar_model = "sonar"
     out, captured = await _run(
         bothub_client, _INCIDENT_DESC, _extract_json(), _topic_led_pool(),
@@ -280,7 +279,7 @@ async def test_probe_failure_leaves_queries_unchanged(bothub_client):
 async def test_probe_sure_true_adds_nothing(bothub_client):
     """A sure=true probe answer is the regular ground's territory (its
     sure-only filter keeps such answers): the probe must NOT duplicate the
-    phrase as a second query-leading path — nothing is added at all."""
+    phrase as a second query-leading path - nothing is added at all."""
     bothub_client._sonar_model = "sonar"
     out, captured = await _run(
         bothub_client, _INCIDENT_DESC, _extract_json(), _topic_led_pool(),
@@ -297,11 +296,10 @@ async def test_probe_sure_true_adds_nothing(bothub_client):
 
 @pytest.mark.asyncio
 async def test_probe_off_with_source_or_analog_or_ground_hit(bothub_client):
-    """Call economy, the OFF switches (2026-11-16 relaxed semantics): (a) a
-    source name with a SURE seed owns the recovery — no probe call; (a2) the
-    incident shape — source known but the seed came back unsure and added
-    nothing — the probe DOES fire (that is the gimli/aragorn fix); (b) an
-    analog marker never probes; (c) a ground hit leads already."""
+    """Call economy, the OFF switches: (a) a source name with a SURE seed
+    owns the recovery, no probe call; (a2) the source is known but the seed
+    came back unsure and added nothing: the probe DOES fire; (b) an analog
+    marker never probes; (c) a ground hit leads already."""
     bothub_client._sonar_model = "sonar"
     # (a) source present + sure seed: the seed recovered, the probe never does
     _, captured = await _run(
@@ -310,7 +308,7 @@ async def test_probe_off_with_source_or_analog_or_ground_hit(bothub_client):
         seed={"songs": ["Howard Shore - Concerning Hobbits"], "sure": True})
     assert captured["calls"] == ["sonar-ground", "sonar-seed", "llm-rank"]
     assert captured["queries"][0] != _PROBE_PHRASE
-    # (a2) source present + unsure seed (the 16.11 incident): probe fires
+    # (a2) source present + unsure seed: the probe fires
     _, captured = await _run(
         bothub_client, _INCIDENT_DESC, _extract_json(source="Властелин колец"),
         _topic_led_pool(), ground=None, probe=_PROBE_GUESS, seed=None)
@@ -349,7 +347,7 @@ async def test_probe_off_with_source_or_analog_or_ground_hit(bothub_client):
 def test_probe_phrase_tolerant_parse(ans, phrase):
     """Only an explicitly-unsure complete {artist, track} guess parses to a
     phrase; everything else (sure=true, missing fields, garbage) is a silent
-    miss — never an exception."""
+    miss - never an exception."""
     assert _probe_phrase(ans) == phrase
 
 
@@ -358,10 +356,10 @@ def test_probe_phrase_tolerant_parse(ans, phrase):
 @pytest.mark.asyncio
 async def test_fan_only_pool_honest_clarify_not_delivered(
         bothub_client, caplog):
-    """The owner's 16.11 decision: a plain from_source pool of pure fan rips
-    (TheLotrTV, jediking12 — no Topic/VEVO/Official/label anywhere) does NOT
-    deliver. The honest clarify names the problem («фанатские рипы») and
-    asks for a sharper scene or the artist; the pool never reaches the user;
+    """A plain from_source pool of pure fan rips (TheLotrTV, jediking12, no
+    Topic/VEVO/Official/label anywhere) does NOT deliver. The honest clarify
+    names the problem («фанатские рипы», RU: "fan rips") and asks for a
+    sharper scene or the artist; the pool never reaches the user;
     reference.source survives (the anchor lives for the fragment answers)."""
     bothub_client._sonar_model = "sonar"
     with caplog.at_level(logging.INFO, logger="bot.llm_search"):
@@ -391,7 +389,7 @@ async def test_fan_only_pool_honest_clarify_not_delivered(
 async def test_one_topic_upload_keeps_delivery(bothub_client, caplog):
     """One official (the YouTube Music Topic upload) among the fan rips is
     enough: the gate sleeps, the delivery is exactly the rank tail's output
-    (candidates, best, no clarify) — the ordering guards already work."""
+    (candidates, best, no clarify) - the ordering guards already work."""
     bothub_client._sonar_model = "sonar"
     rank = _rank_json(ranked=[
         {"video_id": "f1", "score": 0.9, "rationale": "Фан-рип с кадрами."},
@@ -411,7 +409,7 @@ async def test_one_topic_upload_keeps_delivery(bothub_client, caplog):
 
 @pytest.mark.asyncio
 async def test_soundtrack_label_channel_counts_as_official(bothub_client):
-    """The OST cue on the label's own channel (WaterTower Music — the short
+    """The OST cue on the label's own channel (WaterTower Music - the short
     known-label list) is an official upload: the gate sleeps and the pool
     delivers as today."""
     bothub_client._sonar_model = "sonar"
@@ -449,7 +447,7 @@ async def test_officials_clarify_english_variant(bothub_client):
 
 @pytest.mark.asyncio
 async def test_analog_chain_not_gated(bothub_client):
-    """The analog chain ranks in SIMILAR mode — a reference hunt where a fan
+    """The analog chain ranks in SIMILAR mode - a reference hunt where a fan
     pool is fine: even a pure fan pool delivers as today, the officials gate
     must not fire (the same plain-flow scope as the scene-clip demotion and
     the fact-stop)."""
@@ -484,7 +482,7 @@ async def test_analog_chain_not_gated(bothub_client):
 @pytest.mark.asyncio
 async def test_empty_pool_keeps_previous_empty_path(bothub_client):
     """Hostile shape: the search found entries but every one was excluded
-    (0 candidates in the delivery) — that is the PREVIOUS empty path, not
+    (0 candidates in the delivery) - that is the PREVIOUS empty path, not
     this gate's clarify (an empty pool has no fan-rip delivery to stop)."""
     bothub_client._sonar_model = "sonar"
     out, _ = await _run(
@@ -513,7 +511,7 @@ def _cand(channel, title="", canonical=""):
     (_cand("Howard Shore", canonical="Howard Shore"), True),  # canonical artist
     (_cand("WaterTower Music"), True),              # known soundtrack label
     (_cand("Sony Soundtracks"), True),
-    (_cand("TheLotrTV", "CR - The Riders of Rohan"), False),  # the 16.11 fans
+    (_cand("TheLotrTV", "CR - The Riders of Rohan"), False),  # fan channels
     (_cand("jediking12", "Aragorn and Gimli run music edit"), False),
     (_cand("Fan Orchestra", "Cool Soundtrack Theme"), False),
     (_cand("", ""), False),                         # shape-tolerant: not official
@@ -550,7 +548,7 @@ def test_want_variant_non_variant_never_auto_downloads(monkeypatch):
 
 def test_want_variant_variant_upload_keeps_threshold(monkeypatch):
     """A variant candidate under a variant ask: the previous threshold
-    logic untouched — auto above, preview below."""
+    logic untouched - auto above, preview below."""
     monkeypatch.setattr("services.llm_search.is_variant_upload", _detector,
                         raising=False)
     assert should_auto_download("this_track", 0.9, want_variant="slowed",
@@ -562,8 +560,8 @@ def test_want_variant_variant_upload_keeps_threshold(monkeypatch):
 
 
 def test_want_variant_empty_is_previous_behavior(monkeypatch):
-    """want_variant unset (the handler does not pass it yet): the two-argument
-    behavior exactly as before, variant detection never consulted."""
+    """want_variant unset or empty: the two-argument behavior, variant
+    detection is never consulted."""
     monkeypatch.setattr("services.llm_search.is_variant_upload", _detector,
                         raising=False)
     assert should_auto_download("this_track", 0.9) is True
@@ -574,10 +572,10 @@ def test_want_variant_empty_is_previous_behavior(monkeypatch):
 
 
 def test_want_variant_helper_not_landed_previous_behavior(monkeypatch):
-    """The llm_search side (VARIANT_WORDS + is_variant_upload) has not landed
-    yet: detection is unavailable (None) and the decision keeps the PREVIOUS
-    behavior — a missing dependency must not silently flip auto-downloads
-    off. Works whether or not the attribute currently exists."""
+    """The llm_search side (VARIANT_WORDS + is_variant_upload) is missing:
+    detection is unavailable (None) and the decision keeps the two-argument
+    behavior; a missing dependency must not silently switch auto-downloads
+    off."""
     monkeypatch.delattr("services.llm_search.is_variant_upload",
                         raising=False)
     assert should_auto_download("this_track", 0.9, want_variant="slowed",
@@ -585,34 +583,34 @@ def test_want_variant_helper_not_landed_previous_behavior(monkeypatch):
                                 channel="Artist") is True
 
 
-# ════ (2026-11-16 review) известный артист = официальный канал ════
+# ════ known artist = official channel ════
 
 def test_official_known_artist_channel_unit():
-    """LoTR-кейс: Topic-загрузок нет вовсе, официальный канал — сам
-    композитор; артист известен из sonar (ground/probe/seed)."""
+    """No Topic uploads at all: the official channel is the composer himself;
+    the artist is known from sonar (ground/probe/seed)."""
     from services.pipelines.from_source import _is_official_upload
     cand = type("C", (), {"channel": "Howard Shore", "title": "The Riders of Rohan"})()
-    assert not _is_official_upload(cand)                       # без знания — фан
-    assert _is_official_upload(cand, ("Howard Shore",))        # с знанием — официальный
+    assert not _is_official_upload(cand)                       # without the knowledge: a fan
+    assert _is_official_upload(cand, ("Howard Shore",))        # with the knowledge: official
     other = type("C", (), {"channel": "dogsrule3444", "title": "x"})()
     assert not _is_official_upload(other, ("Howard Shore",))
 
 
-# ════ 5. scene-clip demotion (16.11, 2026-11-16) ════
+# ════ 5. scene-clip demotion ════
 #
-# The 16.11 acceptance shape: officials WERE in the pool (the seed worked),
-# yet the rank crowned the scene-clip montage — "The Lord of the Rings:
-# The Two Towers | Warg Attack" from "ClipZone: Heroes & Villains" (llm
-# 0.90) over Annie Lennox — because the prompt's "no video clips" rule
-# loses to a strong title match. The deterministic guard (the plain flow's
-# last word, after the officials-only gate) pushes every detected scene
-# clip below the WEAKEST official; officials themselves are never clips.
+# The rank can crown a scene-clip montage over the official upload even when
+# officials are in the pool: "The Lord of the Rings: The Two Towers | Warg
+# Attack" from "ClipZone: Heroes & Villains" (llm 0.90) over Annie Lennox,
+# because the prompt's "no video clips" rule loses to a strong title match.
+# The deterministic guard (the plain flow's last word, after the
+# officials-only gate) pushes every detected scene clip below the WEAKEST
+# official; officials themselves are never clips.
 
 def _clip_mixed_pool():
-    """The acceptance pool: the ClipZone scene clip on top of the official
-    OST upload, a plain (non-clip) fan upload and a fan-TV clip. Titles are
-    deliberately free of scene words: the F4 title/category demotion stays
-    inert, so the ordering below is THIS guard's work alone."""
+    """A mixed pool: the ClipZone scene clip on top of the official OST
+    upload, a plain (non-clip) fan upload and a fan-TV clip. Titles carry no
+    scene words on purpose: the title/category demotion stays inert, so the
+    ordering below is this guard's work alone."""
     return [
         {"video_id": "c1",
          "title": "The Lord of the Rings: The Two Towers | Warg Attack",
@@ -629,12 +627,12 @@ def _clip_mixed_pool():
 
 @pytest.mark.asyncio
 async def test_scene_clip_demotion_incident(bothub_client, caplog):
-    """ИНЦИДЕНТ 16.11: the rank crowned the ClipZone clip (0.90) over the
-    official Into the West (0.6); the guard sinks BOTH clips (ClipZone,
-    TheLotrTV) below the official by the 0.05 gap, the delivery is led by
-    the official, and the log names the demotion. The official here rides
-    the known_artists tuple (the sonar ground named Annie Lennox — the
-    same tuple the officials gate threads through)."""
+    """The rank puts the ClipZone clip (0.90) over the official Into the West
+    (0.6); the guard sinks BOTH clips (ClipZone, TheLotrTV) below the
+    official by the 0.05 gap, the delivery is led by the official, and the
+    log names the demotion. The official here rides the known_artists tuple
+    (the sonar ground named Annie Lennox: the same tuple the officials gate
+    threads through)."""
     bothub_client._sonar_model = "sonar"
     rank = _rank_json(ranked=[
         {"video_id": "c1", "score": 0.90, "rationale": "Точное имя сцены."},
@@ -650,8 +648,8 @@ async def test_scene_clip_demotion_incident(bothub_client, caplog):
             ground={"artist": "Annie Lennox", "track": "Into the West",
                     "sure": True})
 
-    # the ground hit led discovery (that is how the official entered the
-    # pool in the incident) and no probe/seed call follows it
+    # the ground hit led discovery (that is how the official enters the pool)
+    # and no probe/seed call follows it
     assert captured["calls"] == ["sonar-ground", "llm-rank"]
     assert captured["queries"][0] == "Annie Lennox - Into the West"
     # normal delivery, no clarify anywhere
@@ -675,7 +673,7 @@ async def test_scene_clip_demotion_incident(bothub_client, caplog):
 @pytest.mark.asyncio
 async def test_clip_best_hands_slot_to_official(bothub_client, caplog):
     """The rank's best WAS the clip: after the guard the slot goes to the
-    leader — the official by construction — and the clip sits right below
+    leader - the official by construction - and the clip sits right below
     it. Officialness here rides the Topic suffix (no sonar knowledge at
     all: the known_artists tuple is empty)."""
     bothub_client._sonar_model = "sonar"
@@ -733,7 +731,7 @@ async def test_scene_clip_demotion_skipped_without_officials(
 
 
 @pytest.mark.parametrize("cand,clip", [
-    (_cand("ClipZone: Heroes & Villains"), True),   # clip (glued, the incident)
+    (_cand("ClipZone: Heroes & Villains"), True),   # clip marker glued to the next word
     (_cand("Epic Clips"), True),                    # clips, the plain word
     (_cand("TheLordoftheRings Fans"), True),        # fans
     (_cand("TheLotrTV"), True),                     # TV suffix
@@ -742,11 +740,11 @@ async def test_scene_clip_demotion_skipped_without_officials(
     (_cand("jediking12", "CR - 08. The Wolves"), True),  # CR at the start
 ])
 def test_scene_clip_detector_matches(cand, clip):
-    """The 16.11 clip shapes all match: the clip/fans channel markers
-    ("clip" keeps only its leading boundary: ClipZone/Epic Clips match,
-    mid-word glues like "eclipse" never do — and the movieclips shape is
-    the studio-channel filter's territory upstream anyway), the fan-TV
-    suffix and the Complete Recordings "CR - " title pattern."""
+    """The clip shapes all match: the clip/fans channel markers ("clip" keeps
+    only its leading boundary: ClipZone/Epic Clips match, mid-word glues like
+    "eclipse" never do; the movieclips shape is the studio-channel filter's
+    territory upstream anyway), the fan-TV suffix and the Complete Recordings
+    "CR - " title pattern."""
     assert _is_scene_clip(cand) is clip
 
 
@@ -755,21 +753,21 @@ def test_scene_clip_detector_matches(cand, clip):
     (_cand("Interscope Records", "Lose My Mind"), False),   # a real label
     (_cand("Don Toliver", "Lose My Mind (From F1® The Movie)"), False),
     (_cand("Official Top Videos", "Best Hits"), False),  # "videos" NOT a marker
-    (_cand("Eclipse Records", "Some Song"), False),  # "clip" inside "eclipse" — no
+    (_cand("Eclipse Records", "Some Song"), False),  # "clip" inside "eclipse" - no
     (_cand("", ""), False),                        # shape-tolerant: not a clip
 ])
 def test_scene_clip_detector_false_positives(cand, clip):
-    """Ложные срабатывания хуже пропусков: the composer's own channel, a
+    """False positives cost more than misses: the composer's own channel, a
     real label, an OST-shaped title on the artist's channel, a "videos"
     channel (not in the marker list) and the inside-a-word "eclipse" shape
-    all stay NOT clips — officials are closed by _is_official_upload, which
+    all stay NOT clips; officials are closed by _is_official_upload, which
     the guard checks first."""
     assert _is_scene_clip(cand) is clip
 
 
 def test_scene_clip_bluray_rip_marker_unit():
-    """(16.11 acceptance S10) «Rohirrim Charge HD (Blu-ray) 1080p» на фан-канале —
-    клип по rip-маркеру заголовка; официальный трек маркеров не несёт."""
+    """«Rohirrim Charge HD (Blu-ray) 1080p» on a fan channel is a clip by the
+    rip marker of the title; the official track carries no marker."""
     from services.pipelines.from_source import _is_scene_clip
     rip = type("C", (), {"channel": "RokujyuuyonShou",
                          "title": "Rohirrim Charge HD (Blu-ray) 1080p"})()
@@ -779,15 +777,15 @@ def test_scene_clip_bluray_rip_marker_unit():
     assert not _is_scene_clip(clean)
 
 
-# ════ 6. confirmed signals + filter wanted (17.11, 2026-11-17) ════
+# ════ 6. confirmed signals + filter wanted ════
 #
-# Incidents: (Б/В) a SURE sonar ground/seed was zeroed or outranked by the
-# ranker (the false "not from the source"; the fan video over the official
-# clip) — signals["confirmed"] is the frozen transport handing llm_search
-# the certainty (the rank-side use there is ANOTHER AGENT's work; these
-# tests pin the WRITE side only). (А) the coffee search: 8 copies of the
-# exact target in raw, the views-sorted top-20 kept 1 — wanted threads the
-# target's title keys into the filter so its copies survive AND lead.
+# Failure shapes: the ranker zeroes or outranks a SURE sonar ground/seed
+# (a false "not from the source"; a fan video over the official clip).
+# signals["confirmed"] is the frozen transport that hands llm_search the
+# certainty of a SURE sonar ground/seed (the rank-side use lives there;
+# these tests pin the WRITE side only). `wanted` threads the title keys of
+# the exact target into the filter so that its copies survive a views-sorted
+# top-20 cut AND lead.
 
 _COFFEE_DESC = "песня про чёрный кофе и сигареты как в том фильме"
 _COFFEE_GROUND = {"artist": "Mo Rodgers",
@@ -797,8 +795,8 @@ _COFFEE_CONCRETE = "Mo Rodgers - Black Coffee and Cigarettes"
 
 def _coffee_copies():
     """The exact target's uploads: distinct titles (the filter's dedup keeps
-    each), small views (the incident's point), one Topic channel (an
-    official — the officials-only gate sleeps on this pool)."""
+    each), small views (the point of wanted survival), one Topic channel (an
+    official: the officials-only gate sleeps on this pool)."""
     return [
         {"video_id": "c1", "title": "Mo Rodgers - Black Coffee and Cigarettes",
          "channel": "Mo Rodgers - Topic", "duration": 250, "views": 15000},
@@ -813,7 +811,7 @@ def _coffee_copies():
 def _giant_neighbors(n):
     """300M-view neighbors crowding the copies out of any views-sorted top
     slice. Titles/channels deliberately free of clip/TV/trailer and
-    non-music markers (the guards stay asleep — the ordering under test is
+    non-music markers (the guards stay asleep - the ordering under test is
     the wanted-survival work alone)."""
     return [{"video_id": f"g{i}", "title": f"Neighbor Hit {i}",
              "channel": f"Hits Channel {i}", "duration": 210,
@@ -823,13 +821,12 @@ def _giant_neighbors(n):
 
 @pytest.mark.asyncio
 async def test_confirmed_track_from_sure_ground(bothub_client):
-    """(17.11 incident В transport) A SURE ground concrete rides
-    signals["confirmed"]["track"] verbatim; songs stay empty (no seed ran —
+    """Transport of a SURE ground concrete: it rides
+    signals["confirmed"]["track"] verbatim; songs stay empty (no seed ran:
     the ground hit owns the lead). The rank input carries the «подтверждён»
-    legend — the llm_read side (another agent's frozen-contract work, already
-    landed in llm_search) rendering THIS pipeline's signal: end-to-end proof
-    the transport reached the ranker; the write-side guarantee under test is
-    the signals dict itself."""
+    legend (RU: "confirmed"), the rendering of this pipeline's signal on the
+    llm_read side: end-to-end proof that the transport reached the ranker;
+    the write-side guarantee under test is the signals dict itself."""
     bothub_client._sonar_model = "sonar"
     out, captured = await _run(
         bothub_client, "песня из фильма где степ ап танцуют",
@@ -844,9 +841,9 @@ async def test_confirmed_track_from_sure_ground(bothub_client):
 
 @pytest.mark.asyncio
 async def test_confirmed_songs_from_sure_seed(bothub_client):
-    """(17.11 incident Б transport) A sure seed of 3 soundtrack songs rides
+    """Transport of a sure seed: 3 soundtrack songs ride
     signals["confirmed"]["songs"] (the exact seeded lines); track stays
-    empty — the ground missed, and the seed is the only certainty."""
+    empty (the ground missed, and the seed is the only certainty)."""
     bothub_client._sonar_model = "sonar"
     songs = ["T-Pain - Take Your Shirt Off",
              "Sophia Fresh - This Instant",
@@ -863,9 +860,9 @@ async def test_confirmed_songs_from_sure_seed(bothub_client):
 
 @pytest.mark.asyncio
 async def test_probe_phrase_never_confirmed(bothub_client):
-    """The unsure probe DID lead discovery (the guess became queries[0])
-    but signals["confirmed"] stays strictly empty — a guess is not a
-    confirmation (the whole point of the 17.11 contract)."""
+    """The unsure probe DID lead discovery (the guess became queries[0]) but
+    signals["confirmed"] stays strictly empty: a guess is not a
+    confirmation."""
     bothub_client._sonar_model = "sonar"
     out, captured = await _run(
         bothub_client, _INCIDENT_DESC, _extract_json(), _topic_led_pool(),
@@ -882,7 +879,7 @@ async def test_probe_phrase_never_confirmed(bothub_client):
 async def test_confirmed_track_from_analog_reference(bothub_client):
     """The analog chain's sonar-resolved reference is a confirmation:
     signals["confirmed"]["track"] == the reference concrete phrase; songs
-    stay empty (the chain never seeds — its picks are deliberately NOT the
+    stay empty (the chain never seeds - its picks are deliberately NOT the
     soundtrack)."""
     bothub_client._sonar_model = "sonar"
     svc = _MetaSvc(neighbors=["Neighbor Band"])
@@ -911,12 +908,11 @@ async def test_confirmed_track_from_analog_reference(bothub_client):
 
 @pytest.mark.asyncio
 async def test_wanted_survival_incident_a(bothub_client):
-    """(17.11 incident А) 12-candidate pool: the target's 3 small-view
-    copies + 9 300M-view neighbors. The ground-SURE concrete threads wanted
-    into the filter; the copies survive AND take the head — all three are
-    in the delivery AND in the rank input (the enrich pass and the rank
-    input read the top slice; tail slots are invisible to the ranker, which
-    is how the incident lost 7 of its 8 copies)."""
+    """A 12-candidate pool: the target's 3 small-view copies + 9 300M-view
+    neighbors. The ground-SURE concrete threads wanted into the filter; the
+    copies survive AND take the head, all three are in the delivery AND in
+    the rank input (the enrich pass and the rank input read the top slice;
+    tail slots are invisible to the ranker)."""
     bothub_client._sonar_model = "sonar"
     entries = _coffee_copies() + _giant_neighbors(9)
     out, captured = await _run(
@@ -935,9 +931,9 @@ async def test_wanted_survival_incident_a(bothub_client):
 @pytest.mark.asyncio
 async def test_wanted_survival_rescues_dropped_copy(bothub_client, caplog):
     """The overflow shape: 21 candidates, the views cut keeps the top-20
-    and drops the smallest-view copy (c3, 5k views) — the raw-rescue path
-    pulls it back so the 3-slot floor holds (the 8-copies incident: at
-    least 3 copies survive whatever the neighbors' views)."""
+    and drops the smallest-view copy (c3, 5k views); the raw-rescue path
+    pulls it back so the 3-slot floor holds (at least 3 copies survive
+    whatever the neighbors' views)."""
     bothub_client._sonar_model = "sonar"
     entries = _coffee_copies() + _giant_neighbors(18)
     with caplog.at_level(logging.INFO, logger="bot.llm_search"):
@@ -957,7 +953,7 @@ async def test_wanted_survival_rescues_dropped_copy(bothub_client, caplog):
 @pytest.mark.asyncio
 async def test_wanted_from_target_track_without_ground(bothub_client):
     """target.track alone (the extract knew the exact song; sonar added
-    nothing — no ground, no seed, no probe answer) still threads wanted:
+    nothing - no ground, no seed, no probe answer) still threads wanted:
     the copies survive on the extract's own precision, while
     signals["confirmed"] stays strictly empty (nothing was CONFIRMED)."""
     bothub_client._sonar_model = "sonar"

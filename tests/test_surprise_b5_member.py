@@ -1,26 +1,27 @@
-"""B5 tests (solo-career novelty): the MusicBrainz member-of-hit-band probe
-in the surprise pipeline's verifier pass.
+"""Tests of the member-of-hit-band drop (solo-career novelty): the MusicBrainz
+probe in the surprise pipeline's verifier pass.
 
-The live case (research card П6): after Depeche Mode hits, «удиви»
-recommended Dave Gahan — the band's frontman. "Dave Gahan" shares no name
-token with "Depeche Mode" and scores ~0.2 on fuzzy.artist_match, so the
-token rule and the fuzzy verifier both pass; MetadataService.get_artist_bands
-(MusicBrainz "member of band" relations, mocked here) closes the gap in the
-verifier pass — a candidate whose artist plays in a hit artist's band is a
-disguised hit and drops out of the rotation shortlist.
+Case: after Depeche Mode hits, «удиви» (RU: "surprise me") recommended Dave
+Gahan, the band's frontman. "Dave Gahan" shares no name token with "Depeche
+Mode" and scores ~0.2 on fuzzy.artist_match, so the token rule and the
+fuzzy verifier both pass; MetadataService.get_artist_bands (MusicBrainz
+"member of band" relations, mocked here) closes the gap in the verifier
+pass: a candidate whose artist plays in a hit artist's band is a disguised
+hit and drops out of the rotation shortlist.
 
 Self-contained module in the pattern of test_surprise_f5_f8.py (inline
-BothubClient, route patched directly, no conftest fixture requests — see
-that module's docstring for the pytest 9.2.0 fixture-attachment rationale).
+BothubClient, route patched directly, no conftest fixture requests; see
+that module's docstring for the fixture-attachment rationale).
 
 Covered:
   - Gahan -> bands {Depeche Mode} + hits {Depeche Mode} -> dropped, the log
     names the artist and the hit band, the next candidate delivers;
   - an unrelated neighbor (bands {Radiohead}) is kept;
   - a MusicBrainz error -> kept (fail-soft, debug log), no crash;
-  - the per-run rate cap: 4 probed candidates -> at most 3 MB lookups;
+  - the per-run budget: at most 6 MB lookups, a candidate past it is kept
+    unchecked;
   - repeat channels cost one lookup (per-run verdict memo);
-  - a metadata service WITHOUT the method (old stubs) -> no-op, no crash.
+  - a metadata service WITHOUT get_artist_bands -> no-op, no crash.
 """
 import logging
 import time
@@ -51,7 +52,7 @@ def _fake_bothub():
 
 
 def _extract_json(intent="surprise", queries=None, intro="Ищу незнакомое..."):
-    """LLM#1 extract — a fake parsed dict (same shape as
+    """LLM#1 extract: a fake parsed dict (same shape as
     test_surprise_pipeline._extract_json)."""
     return {
         "intro": intro,
@@ -158,14 +159,13 @@ async def _run(desc, entries, store, svc):
     return out
 
 
-# ════ B5: the member-of-hit-band drop ════
+# ════ the member-of-hit-band drop ════
 
 @pytest.mark.asyncio
 async def test_member_of_hit_band_dropped(caplog):
-    """The live П6 case: Dave Gahan (getSimilar neighbor after Depeche Mode
-    hits) is a MEMBER of the hit band per MusicBrainz -> dropped out of the
-    shortlist with the member log line; the next candidate in pick order
-    delivers instead."""
+    """Dave Gahan (getSimilar neighbor after Depeche Mode hits) is a MEMBER
+    of the hit band per MusicBrainz -> dropped out of the shortlist with the
+    member log line; the next candidate in pick order delivers instead."""
     store = _FakeStore(hit_artists=["Depeche Mode"])
     svc = _MetaSvcBands(neighbors={"Depeche Mode": ["Dave Gahan", "Molchat Doma"]},
                         bands={"Dave Gahan": {"Depeche Mode"}})
@@ -186,8 +186,8 @@ async def test_member_of_hit_band_dropped(caplog):
 @pytest.mark.asyncio
 async def test_unrelated_band_member_kept(caplog):
     """A neighbor whose bands do NOT match a hit artist (bands {Radiohead}
-    vs hits {Depeche Mode}: artist_match ~0.35 < 0.8) is NOT a disguised hit
-    — the probe runs and the candidate still delivers, no member log."""
+    vs hits {Depeche Mode}: artist_match ~0.35 < 0.8) is NOT a disguised
+    hit: the probe runs and the candidate still delivers, no member log."""
     store = _FakeStore(hit_artists=["Depeche Mode"])
     svc = _MetaSvcBands(neighbors={"Depeche Mode": ["Some Neighbor"]},
                         bands={"Some Neighbor": {"Radiohead"}})
@@ -204,7 +204,7 @@ async def test_unrelated_band_member_kept(caplog):
 @pytest.mark.asyncio
 async def test_mb_error_candidate_kept(caplog):
     """Fail-soft: a MusicBrainz outage (the lookup raises) never breaks the
-    pick — the candidate is kept unchecked, a debug log says the probe
+    pick: the candidate is kept unchecked, a debug log says the probe
     failed."""
     store = _FakeStore(hit_artists=["Depeche Mode"])
     svc = _MetaSvcBands(neighbors={"Depeche Mode": ["Molchat Doma"]},
@@ -222,7 +222,7 @@ async def test_mb_error_candidate_kept(caplog):
 @pytest.mark.asyncio
 async def test_mb_rate_cap_six_lookups_per_run():
     """Rate-limit awareness: 8 verifier-passing candidates would all be
-    probed, but the per-run budget stops MusicBrainz at 6 lookups — the 7th
+    probed, but the per-run budget stops MusicBrainz at 6 lookups: the 7th
     candidate enters the shortlist unchecked (fail-soft by budget)."""
     store = _FakeStore(hit_artists=["Depeche Mode"])
     svc = _MetaSvcBands(neighbors={"Depeche Mode": ["Neighbor One"]})
@@ -241,7 +241,7 @@ async def test_mb_rate_cap_six_lookups_per_run():
 
     band_calls = [a for tag, a in svc.calls if tag == "bands"]
     # the rotation shortlist holds 5 passers, so the walk naturally stops
-    # after five probes — the budget (6) is only the hard ceiling
+    # after five probes: the budget (6) is only the hard ceiling
     assert band_calls == ["Band A", "Band B", "Band C", "Band D", "Band E"], \
         "MB probes in pick order, bounded by shortlist size and budget"
     assert len(out.candidates) == 1  # the run still delivered
@@ -250,7 +250,7 @@ async def test_mb_rate_cap_six_lookups_per_run():
 @pytest.mark.asyncio
 async def test_repeat_channel_costs_one_lookup():
     """Per-run verdict memo: two candidates from the SAME channel (the usual
-    multi-track neighbor result) trigger ONE MusicBrainz lookup — the second
+    multi-track neighbor result) trigger ONE MusicBrainz lookup: the second
     reuses the cached verdict and also drops."""
     store = _FakeStore(hit_artists=["Depeche Mode"])
     svc = _MetaSvcBands(neighbors={"Depeche Mode": ["Dave Gahan", "Molchat Doma"]},
@@ -271,9 +271,8 @@ async def test_repeat_channel_costs_one_lookup():
 
 @pytest.mark.asyncio
 async def test_svc_without_get_artist_bands_method_noop():
-    """Backward compatibility: a metadata service stub WITHOUT the new method
-    (every pre-B5 test double) must not crash — the probe is a no-op and the
-    normal flow delivers."""
+    """A metadata service stub WITHOUT get_artist_bands must not crash: the
+    probe is a no-op and the normal flow delivers."""
     class _OldSvc:
         _lastfm_key = "k"
 

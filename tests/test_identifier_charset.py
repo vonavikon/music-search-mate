@@ -1,12 +1,11 @@
-"""Identifier charset guard (homoglyph incident 2026-11-04).
+"""Identifier charset guard (a homoglyph in an identifier).
 
-During a live file-editing race the class name BothubClient briefly
-existed in a source file with a lookalike (Cyrillic) codepoint. The test
-suite stayed green because `from __future__ import annotations` makes
-annotations lazy strings and internal references never re-import the
-name; only an external `from services.llm_search import BothhubClient`
-failed. This guard fails fast on any non-ASCII identifier so a poisoned
-paste can never reach the suite green again.
+The class name BothubClient spelled with a lookalike (Cyrillic) codepoint
+in a source file leaves the test suite green: `from __future__ import
+annotations` makes annotations lazy strings and internal references never
+re-import the name; only an external `from services.llm_search import
+BothhubClient` fails. This guard fails fast on any non-ASCII identifier so
+a poisoned paste can never reach the suite green.
 
 Scans all first-party .py files (services/, bot/, scripts/ used by the
 pipeline) via ast: every identifier the parser binds (module/class/def,

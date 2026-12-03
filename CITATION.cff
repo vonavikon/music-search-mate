@@ -1,7 +1,8 @@
 cff-version: 1.2.0
 message: "If you use this software, please cite it using the metadata in this file."
-title: music-search-mate
+title: Music Search Mate
 version: 1.24.0
+date-released: "2026-11-18"
 authors:
   - name: vonavikon
 type: software

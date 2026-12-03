@@ -16,8 +16,8 @@ if str(REPO) not in sys.path:  # pyproject sets pythonpath=["."] too; explicit
 
 from scripts import warm_cache  # noqa: E402
 
-# Minimal real schema, copied from services/store.py @ HEAD (column lists
-# verbatim; the DDL "IF NOT EXISTS" tail dropped for brevity).
+# Minimal real schema, a copy of services/store.py (column lists verbatim;
+# the DDL "IF NOT EXISTS" tail dropped for brevity).
 FILE_CACHE_DDL = """
 CREATE TABLE file_cache (
     video_id TEXT PRIMARY KEY,

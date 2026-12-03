@@ -21,12 +21,12 @@ def test_gate_track_normalizes_punct_case():
 
 
 def test_gate_track_keeps_lfm_suffix():
-    """Last.fm added a suffix (Album Version); the stem matched at length >= 8 — take the canonical name."""
+    """Last.fm added a suffix (Album Version); the stem matched at length >= 8 - take the canonical name."""
     assert _gate_track("Under Pressure (Album Version)", "Under Pressure") == "Under Pressure (Album Version)"
 
 
 def test_gate_track_diverged_keeps_requested():
-    """The name diverged (someone else's same-named track) — keep the requested title, no substitution."""
+    """The name diverged (someone else's same-named track) - keep the requested title, no substitution."""
     assert _gate_track("Creep", "Different Song") == "Different Song"
 
 
@@ -36,7 +36,7 @@ def test_gate_track_short_name_no_contains():
 
 
 def test_gate_track_empty_requested_trusts_lfm():
-    """No requested title — nothing to compare against, trust Last.fm."""
+    """No requested title - nothing to compare against, trust Last.fm."""
     assert _gate_track("Track", "") == "Track"
 
 
@@ -52,22 +52,22 @@ def test_gate_artist_exact_match():
 
 
 def test_gate_artist_strips_feat_suffix():
-    """Content ID produced a feat-string while Last.fm returned the clean artist — take the clean one."""
+    """Content ID produced a feat-string while Last.fm returned the clean artist - take the clean one."""
     assert _gate_artist("Akon", "Akon feat. Colby O'Donis") == "Akon"
 
 
 def test_gate_artist_short_name_keeps_requested():
-    """Short name (len < 8) diverged — no substitution (same-name risk)."""
+    """Short name (len < 8) diverged - no substitution (same-name risk)."""
     assert _gate_artist("Prince", "Akon") == "Akon"
 
 
 def test_gate_artist_diverged_keeps_requested():
-    """The name diverged while the requested one is long — keep the requested one."""
+    """The name diverged while the requested one is long - keep the requested one."""
     assert _gate_artist("Procol Harum", "FLY Records") == "FLY Records"
 
 
 def test_gate_artist_empty_requested_trusts_new():
-    """No requested artist — nothing to compare against, trust the source."""
+    """No requested artist - nothing to compare against, trust the source."""
     assert _gate_artist("Radiohead", "") == "Radiohead"
 
 
@@ -264,7 +264,7 @@ async def test_tag_top_tracks_cached_single_http_call(monkeypatch):
     await svc.aclose()
 
 
-# ════ MusicBrainz get_artist_bands (the B5 solo-career novelty probe) ════
+# ════ MusicBrainz get_artist_bands (the solo-career novelty probe) ════
 
 _MB_UA = "music-search-mate/1.0 (github.com/vonavikon/music-search-mate)"
 _GAHAN_MBID = "d547b148-cf1f-421b-9464-ce7411ba44b8"
@@ -277,7 +277,7 @@ def _mb_search_payload(name, mbid, score=100):
 
 def _mb_rels_payload():
     """The live shape of Dave Gahan's artist-rels: 'member of band' and
-    'founder' both point at Depeche Mode, 'parent' at Stella Rose — only the
+    'founder' both point at Depeche Mode, 'parent' at Stella Rose - only the
     membership relation must be mapped."""
     return {"relations": [
         {"type": "founder", "target-type": "artist", "direction": "forward",
@@ -373,7 +373,7 @@ async def test_get_artist_bands_fail_soft(monkeypatch):
 @pytest.mark.asyncio
 async def test_get_artist_bands_cached_single_lookup(monkeypatch):
     """TTL cache: the second lookup of the same artist (normalized key) fires
-    ZERO new HTTP calls — the whole search+rels pair ran once."""
+    ZERO new HTTP calls - the whole search+rels pair ran once."""
     from services.metadata import MetadataService
     svc = MetadataService("k")
     fake_get, state = _mb_http(
@@ -408,9 +408,10 @@ async def test_artist_from_title_split(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_artist_from_title_channel_confirmed_split(monkeypatch):
-    """Кейс 20.11 («V $ X V PRiNCE - Не интересно»): Last.fm артиста не
-    знает, но левая часть сплита это сам (очищенный) канал -> сплит
-    принимается без getInfo-верификации; канал не совпал -> пусто."""
+    """The case of «V $ X V PRiNCE - Не интересно» (RU: "Not interesting"):
+    Last.fm does not know the artist, but the left part of the split is the
+    (cleaned) channel itself -> the split is accepted without getInfo
+    verification; a channel that does not match -> empty."""
     from services.metadata import MetadataService
     svc = MetadataService("k")
 
@@ -421,11 +422,11 @@ async def test_artist_from_title_channel_confirmed_split(monkeypatch):
     assert await svc._artist_from_title(
         "V $ X V PRiNCE - Не интересно",
         channel_artist="V $ X V PRiNCE") == "V $ X V PRiNCE"
-    # регистр/пробелы/$ не мешают сравнению
+    # case, spaces and $ do not hinder the comparison
     assert await svc._artist_from_title(
         "v $ x v prince - Не интересно",
         channel_artist="V$X V PRiNCE") == "V$X V PRiNCE"
-    # левая часть НЕ канал и Last.fm молчит -> сплита нет
+    # the left part is NOT the channel and Last.fm is silent -> no split
     assert await svc._artist_from_title(
         "Top 100 - Не интересно",
         channel_artist="V $ X V PRiNCE") == ""
@@ -434,9 +435,9 @@ async def test_artist_from_title_channel_confirmed_split(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_resolve_strips_artist_prefix_from_track(monkeypatch):
-    """Resolve-гигиена: у андеграундных артистов нет Last.fm-строки трека,
-    которая срезала бы префикс; теперь трек чистится локально после
-    channel-подтверждённого сплита («Artist - Track» -> «Track»)."""
+    """Resolve hygiene: underground artists have no Last.fm track line that
+    would cut the prefix; the track is cleaned locally after a
+    channel-confirmed split ("Artist - Track" -> "Track")."""
     from services.metadata import MetadataService
     svc = MetadataService("k")
 
@@ -448,8 +449,8 @@ async def test_resolve_strips_artist_prefix_from_track(monkeypatch):
         return {}
     monkeypatch.setattr(svc, "_lastfm_getinfo", fake_lastfm)
 
-    # остальные внешние вызовы каскада — тоже молчат (как в
-    # test_resolve_title_split_no_crash): проверяется только гигиена трека
+    # the other external calls of the cascade are silent too (as in
+    # test_resolve_title_split_no_crash): only the track hygiene is checked
     async def fake_toptags(artist):
         return ""
     async def fake_itunes(artist, track, video_id):
@@ -509,10 +510,10 @@ async def test_resolve_title_split_no_crash(monkeypatch, caplog):
          "channel": "Fonky Family", "duration": 263},
         "0YhXGXdtBfM")
     assert out.artist == "Fonky Family"
-    # механизм жив, и это видно, а не «истинно по умолчанию»: артист взят из
-    # сплита заголовка (getInfo подтвердил его — источник title-split), жанр
-    # дошёл от artist-level шага, iTunes промолчал; итог каскада — строка
-    # источников в журнале
+    # the mechanism is alive and visible, not "true by default": the artist
+    # comes from the title split (getInfo confirmed it: the source is
+    # title-split), the genre came from the artist-level step, iTunes was
+    # silent; the result of the cascade is the sources line in the log
     assert out.genre == "french hip hop"
     assert "| ytdlp+title-split+lastfm-artist" in caplog.text
     await svc.aclose()
@@ -574,9 +575,9 @@ class TestStripVersions:
         assert _strip_versions("Back in Black") == "Back in Black"
 
     def test_clean_channel_official_vebo(self):
-        """Волна 18 сайта (п.2): канал «Deep Purple Official» уходил в
-        Last.fm как есть -> био/альбом/год пустые. Суффиксы канального
-        мусора режутся, настоящие имена не трогаются."""
+        """A channel like "Deep Purple Official" must not go to Last.fm as is
+        (bio/album/year would be empty): channel junk suffixes are cut, real
+        names stay untouched."""
         from services.metadata import _clean_channel
         assert _clean_channel("Deep Purple Official") == "Deep Purple"
         assert _clean_channel("Deep Purple - Topic") == "Deep Purple"
@@ -589,7 +590,7 @@ class TestStripVersions:
         assert _clean_channel("") == "Unknown Artist"
 
 
-# ════ artist.getInfo: слушатели исполнителя (2026-11-27, «valentino») ════
+# ════ artist.getInfo: the listeners of an artist ════
 
 def _lfm_artist_payload(listeners="110642", with_stats=True):
     """A Last.fm artist.getInfo JSON payload; stats.listeners comes as a string."""
@@ -711,7 +712,7 @@ class TestArtistListeners:
 
     @pytest.mark.asyncio
     async def test_temporary_failure_is_not_cached(self, monkeypatch):
-        """(O2) A non-200 answer other than 404 is a temporary failure: it
+        """A non-200 answer other than 404 is a temporary failure: it
         answers None and stays out of the day cache. The next search asks
         Last.fm again and gets the number once the service is fine."""
         for status in (500, 503, 429):
@@ -725,8 +726,8 @@ class TestArtistListeners:
 
     @pytest.mark.asyncio
     async def test_real_miss_is_cached(self, monkeypatch):
-        """(O2) 404 and a Last.fm error in the body are real misses: cached
-        for the day as before, one HTTP call for both searches."""
+        """404 and a Last.fm error in the body are real misses: cached for
+        the day, one HTTP call for both searches."""
         for answer in (_FakeResp(status_code=404),
                        _FakeResp(payload={"error": 6, "message": "not found"})):
             svc, calls = self._svc(monkeypatch, [
@@ -749,7 +750,8 @@ class TestArtistListeners:
     @pytest.mark.asyncio
     async def test_a_temporary_failure_is_a_plain_miss_for_the_other_readers(self, monkeypatch):
         """The other readers of artist.getInfo (resolve, the title split,
-        the warm scripts) get None as before: only the cache changed."""
+        the warm scripts) get None for a temporary failure: to them it is a
+        plain miss."""
         svc, calls = self._svc(monkeypatch, [
             _FakeResp(status_code=503), _FakeResp(payload=_lfm_artist_payload())])
         assert await svc._artist_getinfo("Valentino") is None
@@ -760,9 +762,9 @@ class TestArtistListeners:
 
     @pytest.mark.asyncio
     async def test_stats_of_another_type_is_ignored(self, monkeypatch):
-        """(the survived mutation R25 of the review) A string, a number or
-        a list where the stats object belongs is skipped: the artist is
-        still read and nothing is raised, whoever the reader is."""
+        """A string, a number or a list where the stats object belongs is
+        skipped: the artist is still read and nothing is raised, whoever the
+        reader is."""
         for stats in ("110642", ["110642"], 110642, None):
             svc, _calls = self._svc(monkeypatch, [
                 _FakeResp(payload={"artist": {"name": "Valentino", "stats": stats}})])

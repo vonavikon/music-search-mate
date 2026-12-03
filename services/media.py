@@ -29,8 +29,8 @@ _YTDLP_OK = 0
 _YTDLP_FAIL = 0
 
 # Deterministic binary: the interpreter's own environment (venv) ships the
-# pinned yt-dlp. A stale yt-dlp earlier in PATH (homebrew 2026.07 in dev)
-# silently broke the EJS challenge solver -> storyboards-only formats.
+# pinned yt-dlp. A stale yt-dlp earlier in PATH silently broke the EJS
+# challenge solver -> storyboards-only formats.
 _YTDLP_BIN = str(Path(sys.executable).parent / "yt-dlp")
 if not Path(_YTDLP_BIN).is_file():
     _YTDLP_BIN = "yt-dlp"
@@ -63,7 +63,7 @@ def _norm_video_quality(quality: str) -> str:
 def video_format(quality: str) -> str:
     """yt-dlp -f selector for a quality label (unit-tested per quality).
 
-    240-480 (the picker's compact buttons): height-capped selectors — separate
+    240-480 (the picker's compact buttons): height-capped selectors - separate
     mp4+m4a with a native merge, then any containers via an ffmpeg merge, then
     a progressive stream. "best" and higher explicit heights (720/1080/1440):
     today's codec cascade unchanged."""
@@ -98,12 +98,13 @@ def ytdlp_stats() -> dict:
 
 @contextlib.asynccontextmanager
 async def _slot(sem: asyncio.Semaphore) -> AsyncIterator[None]:
-    """Слот семафора загрузок с хуками тех-метрик (волна 45-3): ожидание
-    слота и работа в нём видны гейджам msm_ytdlp_waiting/msm_ytdlp_active
-    (подписчик — web/metrics.py; в процессе без веб-слоя хуки пусты, и это
-    прозрачный async with). Хуки не бросают и не меняют порядок acquire/
-    release; отмена ожидания (CancelledError в acquire) корректно снимает
-    ожидание через внешний finally."""
+    """A slot of the download semaphore with technical metric hooks: the wait
+    for the slot and the work in it are visible to the gauges
+    msm_ytdlp_waiting/msm_ytdlp_active (the subscriber is web/metrics.py; in
+    a process without the web layer the hooks are empty, and it is a
+    transparent async with). The hooks do not raise and do not change the
+    order of acquire/release; a cancelled wait (CancelledError in acquire)
+    correctly removes the wait through the outer finally."""
     emit_gauge("ytdlp_waiting", 1)
     acquired = False
     try:
@@ -122,7 +123,7 @@ async def _slot(sem: asyncio.Semaphore) -> AsyncIterator[None]:
 
 async def _run_ytdlp(args, timeout: int, on_progress=None):
     """Run yt-dlp with live progress. on_progress(pct) fires no more often than
-    once per 2s and no less than once every 5%. Without a callback — the previous
+    once per 2s and no less than once every 5%. Without a callback - the previous
     quiet path (test compatibility). Returns (returncode, stderr_tail)."""
     if on_progress is None:
         proc = await asyncio.create_subprocess_exec(
@@ -195,11 +196,11 @@ class MediaService:
     def _ytdlp_net_args() -> list[str]:
         """Shared network flags for every yt-dlp call.
 
-        EJS challenge solver: since 2026-11 YouTube returns storyboards-only
+        EJS challenge solver: YouTube returns storyboards-only
         ("Requested format is not available") unless the n-challenge is solved;
         the solver script is fetched from GitHub once and cached by yt-dlp.
         Cookies: logged-in session passes the datacenter-IP bot-check;
-        without the file the flag is not added (previous behavior)."""
+        without the file the flag is not added."""
         args = ["--remote-components", "ejs:github"]
         cookies = os.getenv('YTDLP_COOKIEFILE')
         if cookies and Path(cookies).exists():
@@ -214,7 +215,7 @@ class MediaService:
         "best"; a trailing "p" from old dl:q buttons is tolerated. Size guard:
         when the merged file exceeds ~96% of the --max-filesize limit (48MB of
         the 50MB Bot API cap), the download steps one quality lower and
-        retries — unlikely at 240/360, the chain is best -> 480 -> 360 -> 240.
+        retries - unlikely at 240/360, the chain is best -> 480 -> 360 -> 240.
         Returns (mp4_path, info_dict) where info gains "chosen_quality", the
         label that actually produced the file."""
         global _YTDLP_OK
@@ -232,7 +233,7 @@ class MediaService:
                 tail = tail[1:]
             chain = (q,) + tail
         # With a local Bot API server the limit is 2 GB, without it 50 MB.
-        # Env, not cfg: media.py doesn't know the bot config (single source — .env).
+        # Env, not cfg: media.py doesn't know the bot config (single source - .env).
         max_fs = os.getenv("VIDEO_MAX_FILESIZE", "50M")
         guard = int(_filesize_bytes(max_fs) * 0.96)  # ~48MB of the 50MB limit
         path, info = "", {}
@@ -281,7 +282,7 @@ class MediaService:
         # 2 GB at a slow transfer speed takes > 300s: the timeout must cover the limit's volume.
         # Live progress via _run_ytdlp ([download] X% into the status).
         # --no-progress silences [download] entirely (live run in the container:
-        # 0 events) — with a callback switch to --progress, without a callback
+        # 0 events) - with a callback switch to --progress, without a callback
         # keep the previous quiet mode.
         if on_progress:
             args = [a for a in args if a != "--no-progress"] + ["--progress"]
@@ -311,7 +312,7 @@ class MediaService:
                 except (OSError, json.JSONDecodeError):
                     info = {}
                 # video info.json used to live until TTL (the audio path deletes
-                # its own) — clean up right after reading
+                # its own) - clean up right after reading
                 try:
                     f.unlink()
                 except OSError:
@@ -337,8 +338,9 @@ class MediaService:
         album/release_date/thumbnails. Note: --dump-json won't do - it implies
         simulate and no audio is created. --write-info-json writes the file on a real download."""
         global _YTDLP_OK, _YTDLP_FAIL
-        # волна 45-3: время/исход загрузки — в тех-метрики (нейтральный хук;
-        # длительность с ожиданием слота — очередь видна отдельными гейджами)
+        # the time and outcome of the download go to the technical metrics (a
+        # neutral hook; the duration with the wait for the slot: the queue is
+        # visible by separate gauges)
         _t0 = time.perf_counter()
         # circuit breaker: when yt-dlp is dead (rate-limit/403 wave) fail fast
         # instead of waiting out the 180s timeout on each of 3+ candidates in a row.
@@ -349,7 +351,7 @@ class MediaService:
         # from different chats don't pick up each other's files (TEMP_DIR.iterdir race)
         dl_dir = Path(tempfile.mkdtemp(dir=TEMP_DIR, prefix="dl_"))
         outtmpl = str(dl_dir / "%(id)s.%(ext)s")
-        # Owner's request: "the highest available quality" — NO container preference.
+        # NO container preference.
         # The old m4a fix grabbed AAC 128k (itag 140) even though YouTube also serves
         # higher-quality Opus ~160k (251). yt-dlp picks the top audio format itself
         # (usually Opus 160k; SoundCloud 256k+; AAC 256k with Premium cookies); we convert
@@ -389,7 +391,7 @@ class MediaService:
         # With --audio-format m4a yt-dlp creates a .m4a file named after the id in the URL
         # (for YouTube: https://www.youtube.com/watch?v=VIDEO_ID -> id=VIDEO_ID;
         #  for SoundCloud the id comes from the yt-dlp extractor). The exact id is unknown
-        #  until the run — scan dl_dir for finished files instead of constructing the path.
+        #  until the run - scan dl_dir for finished files instead of constructing the path.
         #  dl_dir is not removed: _send_track reads the files after return; TTL cleanup is cleanup_temp's job.
         info_json_path = None
         m4a_path = None
@@ -408,15 +410,15 @@ class MediaService:
 
         _scan()
         if m4a_path is None:
-            # fallback run: mp3 320K. The premature _YTDLP_FAIL increment was
-            # removed — the final increment below counts it once per incident
+            # fallback run: mp3 320K. No _YTDLP_FAIL increment here: the final
+            # increment below counts the failure once
             retry = [a for a in args]
             i = retry.index("--audio-format")
             retry[i + 1] = "mp3"
             j = retry.index("--audio-quality")
             retry[j + 1] = "320K"
-            # the retry used to run without a timeout and outside the semaphore —
-            # a hung yt-dlp stalled _send_track forever (the "54 min" incident)
+            # the retry used to run without a timeout and outside the semaphore -
+            # a hung yt-dlp stalled _send_track forever
             async with _slot(self._sem):
                 try:
                     rc2, _ = await _run_ytdlp(retry, 180)
@@ -467,15 +469,15 @@ class MediaService:
 
         Returns {video_id, title, channel, duration, extractor, artist,
         track} or None on failure. artist and track are what the extractors
-        of other platforms fill (2026-11-25, the site's track links);
+        of other platforms fill (the site's track links);
         for a YouTube video both are empty strings.
-        The existing download_audio then works from video_id — minimal new code.
+        The existing download_audio then works from video_id - minimal new code.
         net_args: see download_audio ([] = a link to another platform, no
         YouTube cookie file and no EJS solver)."""
         net = self._ytdlp_net_args() if net_args is None else list(net_args)
         args = [_YTDLP_BIN, "--socket-timeout", "30", "--dump-json", "--no-playlist",
                 "--no-warnings", *net, url]
-        # волна 45-3: время/исход extract-пробы — в тех-метрики (нейтральный хук)
+        # the time and outcome of the extract probe go to the technical metrics (a neutral hook)
         _t0 = time.perf_counter()
         async with _slot(self._sem):
             proc = await asyncio.create_subprocess_exec(
@@ -527,8 +529,8 @@ def cleanup_temp(ttl_minutes: int = 0) -> int:
     cutoff = time.time() - ttl_minutes * 60
     n = 0
     TEMP_DIR.mkdir(parents=True, exist_ok=True)
-    # Recursive: files inside dl_* older than TTL were never deleted (rmdir only
-    # took empty dirs), post-crash garbage piled up to the tmpfs limit.
+    # Recursive: files inside dl_* older than TTL were never deleted (rmdir
+    # only took empty dirs).
     # Fresh files (download in progress) are untouched: the cut is by mtime.
     for root, dirs, files in os.walk(TEMP_DIR, topdown=False):
         for name in files:
@@ -548,8 +550,8 @@ def cleanup_temp(ttl_minutes: int = 0) -> int:
                     n += 1
             except OSError:
                 pass
-    # size-guard: if the TTL mechanism ever breaks (past incident: temp filled
-    # the disk), hard-delete everything older than 60 seconds once the threshold is exceeded.
+    # size-guard: if the TTL mechanism ever breaks, hard-delete everything
+    # older than 60 seconds once the threshold is exceeded.
     try:
         _size = sum(
             os.path.getsize(os.path.join(r, f))

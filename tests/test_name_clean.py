@@ -1,12 +1,12 @@
-"""Regression for the prod case behind services/name_clean.py: the channel
-«Deep Purple Official» went to Last.fm verbatim -> an artist.getinfo miss ->
-cards without bio/album/year. Port of the web wave-18 test
-(test_clean_channel_official_vebo), adapted to clean_channel_name."""
+"""Regression for services/name_clean.py: the channel «Deep Purple Official»
+went to Last.fm verbatim -> an artist.getinfo miss -> cards without
+bio/album/year. Port of test_metadata.py's
+test_clean_channel_official_vebo, adapted to clean_channel_name."""
 from services.name_clean import clean_channel_name
 
 
 def test_clean_channel_official_vevo():
-    """The exact contract of the web-study regression: suffix litter is
+    """The exact contract of the ported test: suffix litter is
     stripped, the real name survives case-preserving."""
     assert clean_channel_name("Deep Purple Official") == "Deep Purple"
     assert clean_channel_name("Deep Purple - Topic") == "Deep Purple"

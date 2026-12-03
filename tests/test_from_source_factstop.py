@@ -1,31 +1,31 @@
-"""Tests for the soundtrack fact-stop (Madagascar audit П2) in
-FromSourcePipeline.
+"""Tests for the soundtrack fact-stop in FromSourcePipeline.
 
-Prod case 12.11: a weak from_source pool delivered twenty one pilots
-"Heathens" (Suicide Squad) for a Madagascar 2 scene hunt with outcome
-"ok" — the ranker scored "a soundtrack from a movie" that was not THE
-movie. The contract under test (the decide point, AFTER the rank tail):
+Failure shape: a weak from_source pool delivers a soundtrack hit from the
+wrong movie (twenty one pilots "Heathens" from Suicide Squad) for a
+Madagascar 2 scene hunt, with outcome "ok": the ranker scored "a soundtrack
+from a movie" that is not THE movie. The contract under test (the decide
+point, AFTER the rank tail):
 
   - GATE: fires only when a reference SOURCE name is present (tolerantly
-    read from whichever anchor field carries it — the exact key is the
-    llm_search source-anchor work's contract, not this file's) AND the
-    best pick is weak (LLM rank score < FACTSTOP_MAX_SCORE=0.4, or the
-    rank tail returned low confidence). High score + non-low confidence
-    pays ZERO extra sonar calls.
+    read from whichever anchor field carries it; the exact key is the
+    llm_search source-anchor work's contract, not this file's) AND the best
+    pick is weak (LLM rank score < FACTSTOP_MAX_SCORE=0.4, or the rank tail
+    returned low confidence). High score + non-low confidence pays ZERO
+    extra sonar calls.
   - ONE verification sonar call per search (gen_name="sonar-factstop",
     the bothub sonar path, ctx-level latch): the exact RU question asks
     whether the pick is on the OFFICIAL soundtrack of THAT source.
-  - in_soundtrack=true (sure) -> deliver as today ("fact-stop passed").
+  - in_soundtrack=true (sure) -> deliver ("fact-stop passed").
   - in_soundtrack=false, or unsure with score < FACTSTOP_REJECT_SCORE
     (0.25) -> NO wrong-movie delivery: the honest clarify path with the
-    П2 message naming up to 3 real soundtrack songs ("fact-stop
-    rejected"). Sonar garbage/exception parse as unsure; nothing raises.
-  - unsure with score in [0.25, 0.4) -> deliver as today, logged
-    ("fact-stop unsure, delivering").
-  - SCOPE: the PLAIN flow only (the analog chain ranks in similar mode
-    and delivers tracks deliberately NOT from the soundtrack); no source
-    name -> gate off entirely; sonar disabled -> no verification; the
-    rank tail already asking to clarify -> nothing will deliver, no call.
+    message naming up to 3 real soundtrack songs ("fact-stop rejected").
+    Sonar garbage/exception parse as unsure; nothing raises.
+  - unsure with score in [0.25, 0.4) -> deliver, logged ("fact-stop unsure,
+    delivering").
+  - SCOPE: the PLAIN flow only (the analog chain ranks in similar mode and
+    delivers tracks deliberately NOT from the soundtrack); no source name
+    -> gate off entirely; sonar disabled -> no verification; the rank tail
+    already asking to clarify -> nothing will deliver, no call.
 
 Mocking follows tests/test_from_source_pipeline.py: BothubClient.chat_json
 patched on the bothub_client fixture (dispatched by gen_name),
@@ -57,7 +57,7 @@ pytestmark = pytest.mark.usefixtures("no_ytdlp_network")
 # ════ helpers (the test_from_source_pipeline.py patterns) ════
 
 def _extract_json(queries=None, source=None, top_anchor=None, lang="ru"):
-    """LLM#1 extract — a fake parsed dict (from_source flavor). source lands
+    """LLM#1 extract - a fake parsed dict (from_source flavor). source lands
     in extract["reference"]["source"], top_anchor in extract["source_anchor"]
     (the two anchor carry points the gate reads tolerantly)."""
     extract = {
@@ -79,7 +79,7 @@ def _extract_json(queries=None, source=None, top_anchor=None, lang="ru"):
 
 def _rank_json(ranked=None, best_index=0, confidence="medium",
                need_clarify=False, clarify_question=""):
-    """LLM#2 rank — a fake parsed dict; defaults to a weak-pool shape."""
+    """LLM#2 rank - a fake parsed dict; defaults to a weak-pool shape."""
     if ranked is None:
         ranked = [
             {"video_id": "v1", "score": 0.35, "rationale": "Саундтрек фильма."},
@@ -93,7 +93,7 @@ def _rank_json(ranked=None, best_index=0, confidence="medium",
 
 def _weak_pool():
     """The prod-case pool: the WRONG-movie candidate on top of a weak field
-    (enrich gives no canonical fields — the autouse patch — so the
+    (enrich gives no canonical fields - the autouse patch - so the
     verification label falls back to channel/title)."""
     return [
         {"video_id": "v1", "title": "Heathens",
@@ -128,9 +128,9 @@ async def _run(bothub_client, description, extract, entries, rank=None,
             captured["seed_q"] = user
             return seed
         if gen_name == "sonar-ground-probe":
-            # (2026-11-16) the relaxed probe fires when the sure-only seed
-            # added nothing (this scenario's seed is unsure=None): a None
-            # answer adds no query, the call order gains one entry.
+            # The unsure ground probe fires when the sure-only seed added
+            # nothing (this scenario's seed is unsure=None): a None answer
+            # adds no query, the call order gains one entry.
             return None
         if gen_name == "sonar-factstop":
             captured["factstop_q"] = user
@@ -179,10 +179,10 @@ _EXPECTED_Q = ('Есть ли песня "twenty one pilots - Heathens" в оф�
 @pytest.mark.asyncio
 async def test_low_score_sonar_false_stops_delivery_and_names_songs(
         bothub_client, caplog):
-    """The prod case: a weak pool (best llm-rank 0.35 < 0.4) topped by the
+    """The failure shape: a weak pool (best llm-rank 0.35 < 0.4) topped by the
     Suicide Squad track, sonar confirms it is NOT on the Madagascar 2
     soundtrack -> NO delivery of the wrong candidate, the honest clarify
-    path returns with the П2 message naming the real soundtrack songs, and
+    path returns with the message naming the real soundtrack songs, and
     EXACTLY ONE verification call was made."""
     bothub_client._sonar_model = "sonar"
     with caplog.at_level(logging.INFO, logger="bot.llm_search"):
@@ -196,12 +196,13 @@ async def test_low_score_sonar_false_stops_delivery_and_names_songs(
             ], confidence="medium"),
             factstop=_FACTSTOP_NO)
 
-    # exactly one verification call, with the exact П2 question
+    # exactly one verification call, with the exact verification question
     assert captured["factstop_calls"] == 1
     assert captured["factstop_q"] == _EXPECTED_Q
     assert "официальном саундтреке" in captured["factstop_system"]
-    # the call order: ground first (a miss), the soundtrack seed (unsure —
-    # adds nothing, 2026-11-14 F1 layer), rank, then the verification
+    # the call order: ground first (a miss), the soundtrack seed (unsure:
+    # adds nothing), the unsure ground probe (None adds nothing), rank, then
+    # the verification
     assert captured["calls"] == ["sonar-ground", "sonar-seed",
                                  "sonar-ground-probe", "llm-rank",
                                  "sonar-factstop"]
@@ -246,7 +247,7 @@ async def test_low_score_sonar_true_delivers(bothub_client, caplog):
 @pytest.mark.asyncio
 async def test_high_score_no_verification_call(bothub_client):
     """score 0.95 >= FACTSTOP_MAX_SCORE with non-low confidence: the happy
-    path is unchanged and pays NOTHING — the verification sonar call count
+    path is unchanged and pays NOTHING - the verification sonar call count
     is zero (the ground call is a different gen_name and still allowed)."""
     bothub_client._sonar_model = "sonar"
     out, captured = await _run(
@@ -257,7 +258,7 @@ async def test_high_score_no_verification_call(bothub_client):
             {"video_id": "v2", "score": 0.80, "rationale": "Близкий вариант."},
             {"video_id": "v3", "score": 0.70, "rationale": "Запасной."},
         ], confidence="high"),
-        factstop=_FACTSTOP_NO)  # would reject — must never be asked
+        factstop=_FACTSTOP_NO)  # would reject - must never be asked
 
     assert captured.get("factstop_calls", 0) == 0
     assert "sonar-factstop" not in captured["calls"]
@@ -270,7 +271,7 @@ async def test_high_score_no_verification_call(bothub_client):
 @pytest.mark.asyncio
 async def test_garbage_answer_low_score_honest_path(bothub_client):
     """Sonar garbage (chat_json -> None) parses as unsure; with score 0.20
-    < FACTSTOP_REJECT_SCORE the wrong-movie candidate does NOT deliver —
+    < FACTSTOP_REJECT_SCORE the wrong-movie candidate does NOT deliver -
     the honest clarify path (no songs to name) returns instead."""
     bothub_client._sonar_model = "sonar"
     out, captured = await _run(
@@ -318,7 +319,7 @@ async def test_exception_mid_score_delivers_with_unsure_log(
 @pytest.mark.asyncio
 async def test_no_reference_source_gate_skipped(bothub_client):
     """No source name anywhere (today's extract contract for from_source):
-    even a very weak pool (0.20, confidence low) keeps today's behavior —
+    even a very weak pool (0.20, confidence low) keeps today's behavior -
     no verification call, the ranked result returns as-is."""
     bothub_client._sonar_model = "sonar"
     out, captured = await _run(
@@ -328,7 +329,7 @@ async def test_no_reference_source_gate_skipped(bothub_client):
             {"video_id": "v1", "score": 0.20, "rationale": "Саундтрек фильма."},
             {"video_id": "v2", "score": 0.10, "rationale": "Близкий вариант."},
         ], confidence="low"),
-        factstop=_FACTSTOP_NO)  # would reject — must never be asked
+        factstop=_FACTSTOP_NO)  # would reject - must never be asked
 
     assert captured.get("factstop_calls", 0) == 0
     assert "sonar-factstop" not in captured["calls"]
@@ -390,7 +391,7 @@ async def test_provenance_source_value_is_not_a_source(bothub_client):
 
 def test_reference_source_reads_a_ctx_level_anchor():
     """If the anchor ever lands directly on the context (a PipelineContext
-    field), _reference_source finds it too — pure unit check."""
+    field), _reference_source finds it too - pure unit check."""
     ctx = PipelineContext(description="d", extract={})
     ctx.source_anchor = "Fallout"
     assert _reference_source(ctx) == "Fallout"
@@ -416,7 +417,7 @@ async def test_sonar_disabled_skips_verification(bothub_client):
 @pytest.mark.asyncio
 async def test_rank_already_clarifying_skips_verification(bothub_client):
     """The rank tail already asked to clarify (need_clarify + question):
-    nothing would be delivered, so the $0.008 verification is wasted — the
+    nothing would be delivered, so the $0.008 verification is wasted - the
     gate skips and the tail's own clarify question survives."""
     bothub_client._sonar_model = "sonar"
     out, captured = await _run(
@@ -434,7 +435,7 @@ async def test_rank_already_clarifying_skips_verification(bothub_client):
 @pytest.mark.asyncio
 async def test_analog_chain_skips_factstop(bothub_client):
     """The analog chain ranks in SIMILAR mode and delivers tracks
-    deliberately NOT from the soundtrack — the membership question would
+    deliberately NOT from the soundtrack - the membership question would
     always answer "no" there. Even with a source anchor present and a weak
     pool, the gate must not fire (the same plain-flow scope as the
     scene-clip demotion)."""
@@ -499,7 +500,7 @@ async def test_analog_chain_skips_factstop(bothub_client):
 @pytest.mark.asyncio
 async def test_verification_latched_once_per_search(bothub_client):
     """The ctx-level latch: the first verdict is cached on the context and
-    every later verification reuses it — at most ONE sonar call per search,
+    every later verification reuses it - at most ONE sonar call per search,
     whatever calls the flow makes."""
     bothub_client._sonar_model = "sonar"
     calls = []
@@ -520,7 +521,7 @@ async def test_verification_latched_once_per_search(bothub_client):
 
 @pytest.mark.asyncio
 async def test_verification_failure_never_raises(bothub_client):
-    """An exploding bothub call parses as unsure — the helper never raises
+    """An exploding bothub call parses as unsure - the helper never raises
     (the _sonar_ground doctrine)."""
     bothub_client._sonar_model = "sonar"
 
@@ -552,7 +553,7 @@ def test_factstop_verdict_tolerant_parse(ans, verdict):
 
 
 def test_factstop_verdict_songs_cleaned_and_capped():
-    """Up to 3 songs, whitespace-stripped, non-strings dropped — the message
+    """Up to 3 songs, whitespace-stripped, non-strings dropped - the message
     can only name what certainly parsed."""
     verdict, songs = _factstop_verdict({
         "in_soundtrack": False, "sure": True,
@@ -566,7 +567,7 @@ def test_factstop_verdict_songs_cleaned_and_capped():
 @pytest.mark.asyncio
 async def test_reject_message_english_variant(bothub_client):
     """signals.language is the pipeline's only lang notion: a clearly-EN
-    query gets the EN wording of the П2 message."""
+    query gets the EN wording of the reject message."""
     bothub_client._sonar_model = "sonar"
     out, _ = await _run(
         bothub_client, "song from madagascar 2 schnitzel scene",
@@ -580,10 +581,10 @@ async def test_reject_message_english_variant(bothub_client):
     assert "Tell me which one, or describe the scene again." in q
 
 
-# ════ 10. the constants pin the audit design ════
+# ════ 10. the constants of the design ════
 
 def test_factstop_constants():
-    """FACTSTOP_MAX_SCORE=0.4 (the gate), FACTSTOP_REJECT_SCORE=0.25 (the
-    unsure band floor) — the П2 numbers."""
+    """FACTSTOP_MAX_SCORE=0.4 (the gate) and FACTSTOP_REJECT_SCORE=0.25 (the
+    unsure band floor): the numbers of the design."""
     assert FACTSTOP_MAX_SCORE == 0.4
     assert FACTSTOP_REJECT_SCORE == 0.25

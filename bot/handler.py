@@ -1,13 +1,13 @@
 """Telegram handlers: search pipeline + URL fast-path + feedback/similar/refinement.
 
-Flow (updated per review 27c):
+Flow:
   message -> [refine active?] refine the previous query excluding rejected ones
            -> rate-limit ->
     [URL?] media.extract_url_meta -> Audio/Video buttons
     [else] recent_context -> search_candidates ->
       [clarify?] clarifying question (no download)
       [else]    auto best -> head-start download (in parallel with the card
-                render/send, single+download path, preview carousel removed)
+                render/send)
   callback:
     fb:h/m (miss accumulates rejected_ids + the next candidate),
     sim: similar (pool cache or a new search), rn/rf/rfx: refinement,
@@ -52,31 +52,29 @@ from services import tag_enrichment
 from services.broadcast_texts import BROADCAST_TEXTS
 from services.pipelines.legacy import record_class
 from services import meta_cache as mc  # L2 persistent metadata cache; its calls never raise
-from services import search_cache  # exact-repeat search cache (П1); its calls never raise
+from services import search_cache  # exact-repeat search cache; its calls never raise
 from services.name_clean import clean_channel_name, strip_bio_disambiguation
 
 log = logging.getLogger("bot.handler")
 _CLEANUP_EVERY = 10
 _SIM_REUSE_WINDOW = 900  # sec: cached "similar" window (same reference -> next from pool)
 _REUSE_BLOCKERS = ("другое", "другой", "другая", "вообще", "не это", "не этот", "совсем")  # these words mark the refinement as a "new search"
-_REFINE_TTL = 600  # sec: window where text after "Уточнить" counts as a query edit (spec: 10-30 min)
+_REFINE_TTL = 600  # sec: window where text after the refine button counts as a query edit
 
-# Clarification memory (audit П1, prod 12.11 «мадагаскар 2»): a from_source
-# search fixes the movie in the user's head, but the answers to the bot's
-# clarify question are fragments («это трек 80х», «ее включали когда угнали
-# машину») with no source in them — each ran as a FRESH search and the results
-# drifted to other movies. The last from_source reference source is remembered
-# per user and supplied to search_candidates (source_anchor) for every NEW user
-# text; the core inherits it only when its own extract leaves the source empty.
+# Clarification memory: answers to a clarify question are short fragments with
+# no source name (e.g. "an 80s track"), and as fresh searches they drift to other
+# works. The last from_source reference source is remembered per user and passed
+# to search_candidates (source_anchor) with every new user text; the core uses it
+# only when its own extract leaves the source empty.
 _SOURCE_ANCHOR: dict[int, tuple[str, float]] = {}  # user_id -> (source, ts)
 _SOURCE_ANCHOR_TTL = 15 * 60  # sec: survives a clarify round-trip, not the evening
 _SOURCE_ANCHOR_MAX_USERS = 64  # cap: past it the oldest entry (by ts) is dropped
 
 # Indicator loops (the "typing" / "uploading" chat action and the status pulse) are
-# cancelled on every exit of _do_search and _send_track that was listed, and on 22.11
-# six _upload_action loops outlived their handler anyway: a raise before the first
-# listed cancel (bio/cover fetch, a store write) leaves the loop sending every 4.5 s
-# until the process dies. Two nets, neither depending on the exit list:
+# cancelled on the listed exits of _do_search and _send_track, and a raise before
+# the first listed cancel (a bio/cover fetch, a store write) leaves the loop
+# sending every 4.5 s until the process dies. Two nets, neither depending on
+# the exit list:
 #   * _tie_to_current_task() cancels the loops the moment the handler task finishes,
 #     however it finished;
 #   * the loops stop on their own after _INDICATOR_MAX_LIFETIME (a handler that is
@@ -108,7 +106,7 @@ def _remember_source_anchor(user_id: int, out) -> None:
 
     from_source + a non-empty reference source/name -> remember it for the
     user's next texts. Any other intent leaves the store untouched (the TTL is
-    the expiry); a later from_source with a different source simply overwrites."""
+    the expiry); a later from_source with a different source overwrites it."""
     try:
         if getattr(out, "intent", None) != "from_source":
             return
@@ -130,13 +128,13 @@ def _remember_source_anchor(user_id: int, out) -> None:
 
 
 def _anchor_for(user_id: int, desc: str | None) -> str | None:
-    """The remembered source to pass as source_anchor= for a NEW user text, or
-    None. Never raises — a failure to supply an anchor must not break a search.
+    """The remembered source to pass as source_anchor= for a new user text, or None.
 
     None when nothing is stored, the TTL has passed (the entry is dropped
     lazily), or the desc is a refinement envelope (ORIGINAL_QUERY: ...) that
     already carries its own reference. Only new-text call sites ask; the sim
-    button and the miss-restart build their own full descs and never call this."""
+    button and the miss-restart build their own full descs and never call this.
+    Never raises: a failure to supply an anchor must not break a search."""
     try:
         entry = _SOURCE_ANCHOR.get(user_id)
         if not entry:
@@ -156,7 +154,7 @@ def _anchor_for(user_id: int, desc: str | None) -> str | None:
 
 # per-chat pipeline serialization: two back-to-back messages in one chat must not
 # run parallel searches (race on chat_data / status / q:{id} / rejected_ids). The
-# second waits for the first. The lock lives in process memory — lost on restart (fine for an MVP).
+# second waits for the first. The lock lives in process memory and is lost on restart.
 _chat_locks: dict[int, asyncio.Lock] = {}
 
 
@@ -169,9 +167,11 @@ def _chat_lock(chat_id: int) -> asyncio.Lock:
 
 
 def _denied(update: Update, context) -> bool:
-    """Personal allowlist ALLOWED_USER_IDS. The bot token is publicly reachable;
-    without the list, anyone who finds the bot drives LLM and yt-dlp on the
-    owner's tab. Empty list = no restrictions (deliberate: test runs)."""
+    """Personal allowlist ALLOWED_USER_IDS.
+
+    The bot token is publicly reachable; without the list anyone who finds
+    the bot can drive LLM and yt-dlp calls. An empty list means no
+    restrictions (deliberate, for test runs)."""
     cfg = context.bot_data.get("cfg")
     ids = getattr(cfg, "allowed_user_ids", ()) or ()
     if not ids or update.effective_user is None:
@@ -184,8 +184,8 @@ def _denied(update: Update, context) -> bool:
 
 
 def _not_owner(update: Update, context) -> bool:
-    """Owner-only commands (/stats): BOT_OWNER_ID. Unset (0) = no extra check
-    beyond the allowlist gate — same deliberate looseness as an empty list,
+    """Owner-only commands (/stats): BOT_OWNER_ID. Unset (0) means no extra check
+    beyond the allowlist gate, the same deliberate looseness as an empty list,
     so test runs and old env files keep working."""
     cfg = context.bot_data.get("cfg")
     owner = getattr(cfg, "bot_owner_id", 0) or 0
@@ -197,9 +197,9 @@ def _not_owner(update: Update, context) -> bool:
     return True
 
 
-# All user-facing errors/refusals are bilingual. Key -> {ru, en}; the language
-# comes from get_user_lang (the user's /lang choice), default ru. Search
-# statuses ("Ищу...") are not errors and stay RU pending a separate decision.
+# All user-facing errors and refusals are bilingual. Key -> {ru, en}; the language
+# comes from get_user_lang (the user's /lang choice), default ru. Search statuses
+# are not errors and stay Russian only.
 _T = {
     "guest": {"ru": "Бот частный, им пользуются по приглашению.",
               "en": "The bot is private, invite only."},
@@ -337,7 +337,7 @@ async def _t(user_id, key: str, **fmt) -> str:
 
 # ---------- "/" command menu (inline command hints), RU/EN ----------
 # One source for both call sites: startup (bot/main.py registers both lists
-# on the default scope with language_code, the client picks by ITS interface
+# on the default scope with language_code, the client picks by its interface
 # locale) and the language-choice callback (per-chat override, see kind=="lang"
 # in handle_callback). Fresh BotCommand objects per call: callers must not
 # share a mutable list.
@@ -387,7 +387,7 @@ async def _save_state(context, query_id: int, state: dict) -> None:
 
 
 async def _load_state(context, query_id: int) -> dict | None:
-    """Callback state: chat_data, on a miss — SQLite (after a restart)."""
+    """Callback state from chat_data, or from SQLite on a miss (after a restart)."""
     state = context.chat_data.get(f"q:{query_id}")
     if state is not None:
         return state
@@ -416,7 +416,7 @@ async def _evict_state(context, query_id: int) -> None:
         log.exception("delete_query_state failed q=%s", query_id)
 
 
-# Inline button labels in the user's language (callback_data unchanged)
+# Inline button labels in the user's language; callback_data is language-independent.
 _KB = {
     "hit": ("✅ То", "✅ That's it"),
     "miss": ("❌ Не то", "❌ Not it"),
@@ -440,11 +440,14 @@ def _kbt(lang: str, key: str) -> str:
 
 def _reply_keyboard(query_id: int, rank: int, keyboard: str, vid: str = "",
                     lang: str = "ru", cls: str = "st") -> InlineKeyboardMarkup:
-    """Keyboard under a track. URL fast-path — only "Похожее" (the user brought
-    the track themselves); search — То/Не то/Уточнить/Похожее. The 💡 fact button
-    costs a sonar call ($0.008) and is generated only on demand (30d cache is free).
-    cls = record class of THIS card (st/lv): rides with the fact button so a
-    live card and a studio card carry different fact keys."""
+    """Keyboard under a track.
+
+    The URL fast-path gets only the similar button (the user brought the track
+    themselves); a search gets hit / miss / refine / similar. The fact button
+    costs a sonar call ($0.008), so the fact is generated only on demand (a 30d
+    cache hit is free). cls is the record class of this card (st/lv): it rides
+    with the fact button so a live card and a studio card carry different fact
+    keys."""
     fact_btn = InlineKeyboardButton(
         _kbt(lang, "fact"), callback_data=f"fact:{vid}|{cls}") if vid else None
     if keyboard == "url":
@@ -462,18 +465,14 @@ def _reply_keyboard(query_id: int, rank: int, keyboard: str, vid: str = "",
             InlineKeyboardButton(_kbt(lang, "similar"), callback_data=f"sim:{query_id}:{rank}"),
         ],
     ]
-    # Owner request: the 🎬 Video button was removed from search cards —
-    # video is link-only now.
+    # Search cards carry no Video button: video is link-only.
     if fact_btn:
         rows.append([fact_btn])
     return InlineKeyboardMarkup(rows)
 
 
-# Video quality: the user ALWAYS picks the height explicitly in the picker
-# (the owner's original flow, restored) — no silent default download. The old
-# ladder was 480/720/1080/1440; 240/360 extend it at the bottom per the owner's
-# request ("вплоть до максимума, как это было" = RU "up to the maximum,
-# as it used to be").
+# Video quality: the user always picks the height explicitly in the picker; there
+# is no silent default download.
 _VIDEO_QUALITY_LADDER = ("240", "360", "480", "720", "1080", "1440")
 
 
@@ -486,10 +485,9 @@ def _video_quality_label(quality: str) -> str:
 
 
 def _video_quality_picker(vid: str) -> InlineKeyboardMarkup:
-    """The quality picker for a video link: the full ladder
-    240-1440, two buttons per row, ascending (the layout the old picker used,
-    extended with the 240/360 row). Callbacks stay dl:q:{q}:{vid} — the same
-    contract the old messages already carry."""
+    """Quality picker for a video link: the full ladder 240-1440, two buttons
+    per row, ascending. Callbacks keep the dl:q:{q}:{vid} format that delivered
+    messages already carry."""
     rows = [
         [InlineKeyboardButton(f"{_VIDEO_QUALITY_LADDER[i]}p",
                               callback_data=f"dl:q:{_VIDEO_QUALITY_LADDER[i]}:{vid}"),
@@ -500,12 +498,9 @@ def _video_quality_picker(vid: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(rows)
 
 
-# Owner request (live session 06.11): NO post-delivery quality offers — a
-# delivered video file carries no keyboard. The quality UI is the picker
-# BEFORE the download (dl:q:{q}:{vid}); to re-quality the user asks again.
-# The old neighbor row (qvid:{vid}:{q} buttons + their callback handler) is
-# gone; qvid presses on messages delivered before this change fall through
-# unanswered.
+# A delivered video file carries no keyboard. The quality is picked before the
+# download (dl:q:{q}:{vid}); to change it the user asks again. There is no
+# qvid callback handler: such presses on earlier delivered messages go unanswered.
 
 
 def _resolve_video_ref(context, vid: str):
@@ -519,15 +514,13 @@ def _resolve_video_ref(context, vid: str):
         return f"https://www.youtube.com/watch?v={vid}", vid, {}
     return None
 
-# URL fast-path: deterministic link detection BEFORE the LLM. Platform-agnostic —
-# catches any http(s) URL (YouTube, SoundCloud, Bandcamp, Yandex Music, ...);
-# yt-dlp deals with the platform. Strip trailing punctuation (a period/comma/
-# bracket at the end of a sentence). Independent of the LLM, hence stable.
+# URL fast-path: deterministic link detection before the LLM. Platform-agnostic:
+# catches any http(s) URL and yt-dlp deals with the platform. Trailing
+# punctuation (a period/comma/bracket at the end of a sentence) is stripped.
 _URL_RE = re.compile(r"https?://[^\s]+", re.I)
 
 def _looks_like_url(text: str) -> str | None:
-    """Extract a URL from text. Platform-agnostic — yt-dlp handles the rest.
-    Returns the URL or None."""
+    """Extract a URL from text, or None. Platform-agnostic: yt-dlp handles the rest."""
     m = _URL_RE.search(text)
     if not m:
         return None
@@ -538,21 +531,20 @@ def _looks_like_url(text: str) -> str | None:
 
 
 def _url_host_allowed(url: str, allowed_hosts) -> bool:
-    """SSRF filter (audit finding). yt-dlp would take any URL from the
-    message and go anywhere from the container (an internal service of the
-    deployment, link-local).
-    Only music platforms are allowed; subdomains pass via an endswith match.
-    (2026-11-25) the rule itself lives in services/url_policy.py
-    and is the same for the site: http/https only, no userinfo, port 443
-    or none, the host equal to an allowed one or its subdomain."""
+    """SSRF filter: without it yt-dlp takes any URL from the message and can reach
+    any host from the container (an internal service of the deployment, link-local).
+
+    The rule lives in services/url_policy.py: http/https only, no userinfo, port
+    443 or none, the host equal to an allowed one or its subdomain."""
     from services.url_policy import allowed_link_host
     return allowed_link_host(url, allowed_hosts)
 
 
 def _looks_malformed_url(text: str) -> bool:
     """Malformed link: URL markers are present but no valid URL was extracted.
-    Example: "https:// youtu.be/abc" (space after //) — _looks_like_url returns
-    None, and we don't want to search the leftover "abc" as text."""
+
+    Example: "https:// youtu.be/abc" (space after //): _looks_like_url returns
+    None, and the leftover "abc" must not be searched as text."""
     low = text.strip().lower()
     if not any(m in low for m in ("http://", "https://", "youtu.be",
                                   "youtube.com", "soundcloud.com", "bandcamp.com")):
@@ -560,8 +552,8 @@ def _looks_malformed_url(text: str) -> bool:
     return _looks_like_url(text) is None
 
 
-# Bare "ещё такое же" ("more like this") requests with no musical content.
-# Exact match against known forms (after normalization) — anything else is a new query, not a continuation.
+# Bare "more like this" requests with no musical content. Exact match against
+# the known forms after normalization; anything else is a new query, not a continuation.
 _CONTINUATION_PHRASES = {
     "ещё", "еще", "ещё такое же", "еще такое же", "такое же",
     "ещё что-нибудь", "еще что-нибудь", "что-нибудь ещё", "что-нибудь еще",
@@ -573,14 +565,14 @@ _CONTINUATION_PHRASES = {
     "схожее", "похожее дай", "найди похожее", "найди схожее",
     "а дай схожее", "а дай похожее", "а давай похожее", "а давай схожее",
     "ещё в этом духе", "еще в этом духе", "хочу похожее", "хочу схожее",
-    # variants with "ещё" in the middle (prod case: Alice in Chains)
+    # longer variants with the "more" word in the middle
     "дай еще похожее", "дай ещё похожее", "давай еще похожее", "давай ещё похожее",
     "а дай еще похожее", "а дай ещё похожее", "а давай еще похожее", "а давай ещё похожее",
     "еще дай похожее", "ещё дай похожее", "найди еще похожее", "найди ещё похожее",
 }
 
-# Regex fallback: a short phrase (<=5 words) made only of continuation words
-# catches variants not listed in the exact list ("а дай ЕЩЁ похожее")
+# Fallback: a short phrase (<=5 words) made only of continuation words catches
+# variants not listed in the exact list.
 _CONTINUATION_WORDS = {"ещё", "еще", "похожее", "похожих", "схожее", "схожих",
                        "давай", "дай", "найди", "хочу", "мне", "ну", "а",
                        "такое", "же", "в", "том", "духе", "стиле",
@@ -589,8 +581,9 @@ _CONTINUATION_WORDS = {"ещё", "еще", "похожее", "похожих", "
 
 def _is_continuation(text: str) -> bool:
     """A reference to the current track, not a standalone music query.
-    Regex fallback for short phrases made entirely of continuation words —
-    the exact list can't cover every variant ("а дай ещё похожее" prod case)."""
+
+    A fallback for short phrases made entirely of continuation words: the exact
+    list cannot cover every variant (e.g. "give me another similar one")."""
     t = re.sub(r"[^\w\sа-яё-]", " ", (text or "").lower(), flags=re.I)
     t = re.sub(r"\s+", " ", t).strip()
     if t in _CONTINUATION_PHRASES:
@@ -610,8 +603,8 @@ _LANG_MARKUP = InlineKeyboardMarkup([[
 
 # greeting word pool (the language is asked first; greet in that language)
 _GREETING_HELLOS = [
-    # ONLY clean greetings in different languages (owner: no "Меломан, привет"
-    # [RU "hi, music lover"] or other add-ons); language picks the text after
+    # Only plain greetings, no address or other add-ons; the language picks the
+    # body text that follows.
     "Привет!", "Здравствуй!", "Здравствуйте!", "Добрый день!", "Доброе утро!",
     "Добрый вечер!", "Приветствую!", "Салют!", "Хай!",
     "Hello!", "Hi!", "Hey!", "Hello there!", "Hey there!", "Hiya!",
@@ -621,10 +614,9 @@ _GREETING_HELLOS = [
 ]
 
 def _greeting(lang: str) -> str:
-    # Random greeting word from the shared pool + the owner's fixed body text
-    # (the language only picks the body; the picture goes in the next message).
-    # Crash fix 03.11: head used to be assigned only in the RU branch below —
-    # an EN /start died with UnboundLocalError (3x in prod logs).
+    # Random greeting word from the shared pool + a fixed body text (the language
+    # only picks the body; the picture goes in the next message). head must be
+    # assigned before the language branch: both branches use it.
     import random as _r
     head = _r.choice(_GREETING_HELLOS)
     if lang == "en":
@@ -649,17 +641,16 @@ def _greeting(lang: str) -> str:
 
 
 def _mig_nova_payload(context) -> bool:
-    """/start arrived with a mig_nova deep-link (the old bot's broadcast)."""
+    """/start arrived with a mig_nova deep-link (a migration broadcast)."""
     return any((a or "").startswith("mig_nova")
                for a in (getattr(context, "args", None) or []))
 
 
 async def _send_greeting(message, lang: str) -> None:
     """The /start greeting: project picture + caption, text fallback.
-    Shared by /start itself and the language-selection callback (the owner's
-    prod report 2026-11-04: after choosing a language the greeting never
-    arrived — the callback only set a ✅ and returned, forcing a second
-    /start)."""
+
+    Shared by /start itself and the language-selection callback: the greeting
+    must also go out after a language is chosen, not only on /start."""
     from telegram.constants import ParseMode as _PM
     _img = Path(__file__).resolve().parent.parent / "assets" / "start.png"
     if _img.exists():
@@ -671,7 +662,7 @@ async def _send_greeting(message, lang: str) -> None:
 
 
 async def handle_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    user = update.effective_user  # fix: user was undefined here (NameError for guests)
+    user = update.effective_user
     if _denied(update, context):
         await update.message.reply_text(await _t(user.id, 'guest'))
         return
@@ -680,7 +671,7 @@ async def handle_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if _mig_nova_payload(context):
         await insert_event(user_id=user.id, kind="mig_nova")
         log.info("mig_nova arrival user=%s", user.id)
-    # Owner decision: ask for the info language on /start, store it per user
+    # Ask for the info language on /start and store it per user.
     try:
         lang = await get_user_lang(update.effective_user.id)
     except Exception:
@@ -694,14 +685,15 @@ async def handle_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def handle_new(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """/new — explicitly start a fresh search; past context is not carried over
-    (refactor after the "BB King -> stivie wonder" case): clear refine mode,
-    the shown-tracks session, and set the "context starts here" marker."""
+    """/new starts a fresh search: past context is not carried over.
+
+    Clears refine mode and the shown-tracks session and sets the "context
+    starts here" marker."""
     if _denied(update, context):
         return
     context.chat_data.pop("refine", None)
     context.chat_data["ctx_after"] = time.time()
-    _SOURCE_ANCHOR.pop(update.effective_user.id, None)  # clarification memory (П1) dies with the context
+    _SOURCE_ANCHOR.pop(update.effective_user.id, None)  # the clarification memory dies with the context
     await update.message.reply_text(await _t(update.effective_user.id, "new_reset"))
 
 
@@ -714,7 +706,8 @@ async def handle_lang(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def handle_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """/help — mechanics reference (unlike /start, it explains HOW).
+    """/help is a mechanics reference (unlike /start, it explains how).
+
     HTML formatting with bullet points, no dashes, RU/EN by user language."""
     if _denied(update, context):
         return
@@ -780,7 +773,7 @@ async def _status_text(user_id, kind: str = "pool") -> str:
 
 async def _log_outcome(user_id, desc, outcome: str, latency_ms: int | None = None,
                        chat_type: str | None = None) -> None:
-    """Refusal outcome into the funnel (silent) — backfills points missed earlier."""
+    """Refusal outcome into the funnel, silently: these points would otherwise be missed."""
     try:
         await insert_query(user_id=user_id, correlation_id=uuid4().hex,
                            description=desc, intent=None, signals=None, queries=None,
@@ -798,7 +791,7 @@ def _progress_bar(pct: float) -> str:
 
 
 def _dl_progress_cb(status, user_id):
-    """Live download progress in the status message («⬇️ N%»). Shared by the
+    """Live download progress in the status message (a bar with a percent). Shared by the
     head-start download (started in _finish_search, before the card) and the
     inline downloads of the non-best candidates."""
     async def _cb(pct: float) -> None:
@@ -813,10 +806,9 @@ def _dl_progress_cb(status, user_id):
 
 
 class _HeadStart:
-    """A download started before the card is rendered/sent (UX latency fix,
-    owner complaint 04.11: the full download time used to sit between the card
-    and the audio). .fut is the download task; .done_at is set the moment it
-    settles (for the head-start observability logs)."""
+    """A download started before the card is rendered/sent, so the download time
+    does not sit between the card and the audio. .fut is the download task;
+    .done_at is set the moment it settles (for the head-start observability logs)."""
 
     __slots__ = ("fut", "done_at")
 
@@ -828,7 +820,7 @@ class _HeadStart:
 
 def _start_head(media, url: str, on_progress=None) -> _HeadStart:
     """Launch the head-start download of the already-chosen candidate. Only the
-    chosen best is ever pre-started — no speculative downloads of runner-ups."""
+    chosen best is pre-started; runner-ups are never downloaded speculatively."""
     return _HeadStart(asyncio.create_task(media.download_audio(url, on_progress=on_progress)))
 
 
@@ -867,7 +859,7 @@ def _bg(coro) -> "asyncio.Task":
 
 
 async def _drop_card(card) -> None:
-    """Delete the early card of a track whose download failed — a cover of an
+    """Delete the early card of a track whose download failed: a cover of an
     undeliverable track must not linger above the failure message."""
     if card is None:
         return
@@ -877,12 +869,11 @@ async def _drop_card(card) -> None:
         pass
 
 
-# Groups with slow mode: a bot-member's NEW message inside the window is
-# rejected with RetryAfter = the rest of the window (message EDITS are not
-# restricted). Prod case 03.11: two candidates burned against a 1/min group,
-# the user got "Не смог скачать ни один из вариантов" (RU: "couldn't
-# download any of the variants") for a healthy track.
-_SLOW_MODE_MAX_WAIT = 45  # sec; a longer wait means a very slow group — refuse honestly
+# Groups with slow mode: a bot-member's new message inside the window is
+# rejected with RetryAfter = the rest of the window (message edits are not
+# restricted). Each failed attempt burns a candidate, so a healthy track can
+# end up undelivered.
+_SLOW_MODE_MAX_WAIT = 45  # sec; a longer wait means a very slow group, refuse with a notice
 
 
 class _SlowModeRefused(Exception):
@@ -890,7 +881,7 @@ class _SlowModeRefused(Exception):
     status already carries the honest explanation; retrying other candidates
     against the same window is pointless, so the caller's loop stops.
     .notice_shown tells the caller whether the honest text actually landed
-    (the status may be None or not editable — then the caller shows it)."""
+    (the status may be None or not editable; then the caller shows it)."""
 
 
 def _refuse_slow_mode(notice_shown: bool) -> _SlowModeRefused:
@@ -899,9 +890,49 @@ def _refuse_slow_mode(notice_shown: bool) -> _SlowModeRefused:
     return e
 
 
+# Repeated presses on the Audio button under a link card. The keyboard stays
+# under the message until the send is over and the PTB dispatcher is sequential,
+# so the second and third press reach the handler after the first send. The same
+# track in the same chat is not downloaded again while it is downloading or
+# within _DL_AGAIN_SEC after the send.
+_DL_AGAIN_SEC = 120
+_dl_inflight: set[tuple[int, str]] = set()
+_dl_done: dict[tuple[int, str], float] = {}
+
+
+def _dl_blocked(chat_id: int, vid: str) -> bool:
+    if (chat_id, vid) in _dl_inflight:
+        return True
+    return time.time() - _dl_done.get((chat_id, vid), 0.0) < _DL_AGAIN_SEC
+
+
+def _dl_mark_done(chat_id: int, vid: str) -> None:
+    if len(_dl_done) > 4096:
+        cutoff = time.time() - _DL_AGAIN_SEC
+        for k in [k for k, ts in _dl_done.items() if ts < cutoff]:
+            _dl_done.pop(k, None)
+    _dl_done[(chat_id, vid)] = time.time()
+
+
+async def _dl_fail_notice(update: Update, status, track) -> None:
+    """Tell the user that the track failed to load. A failure to show the notice
+    (status already deleted, chat unreachable) is swallowed: the caller cancels
+    the sending indicator after this call, and a raise would leave the indicator
+    running up to its lifetime limit."""
+    try:
+        if status:
+            await status.edit_text(await _t(update.effective_user.id, "dl_track_fail",
+                                            title=pretty_title(track.title)[:60]))
+        else:
+            await update.effective_chat.send_message(
+                await _t(update.effective_user.id, "dl_fail_generic"))
+    except Exception as e:
+        log.debug("dl_track_fail notice not shown: %s", str(e)[:80])
+
+
 async def _send_with_slow_mode(send_call, status, user_id):
     """Run a Telegram send that may hit a group slow mode. One wait-and-retry
-    inside _SLOW_MODE_MAX_WAIT (the wait is announced in the status — an edit,
+    inside _SLOW_MODE_MAX_WAIT (the wait is announced in the status, an edit,
     which slow mode does not restrict); a repeat or too-long rejection raises
     _SlowModeRefused after the honest slow-mode text lands in the status."""
     for attempt in (1, 2):
@@ -909,7 +940,7 @@ async def _send_with_slow_mode(send_call, status, user_id):
             return await send_call()
         except RetryAfter as e:
             wait_s = getattr(e, "retry_after", 0) or 0
-            # PTB deprecation in flight: retry_after becomes datetime.timedelta
+            # retry_after is an int or a datetime.timedelta, depending on the PTB version
             wait_s = wait_s.total_seconds() if hasattr(wait_s, "total_seconds") else float(wait_s)
             if attempt == 1 and wait_s <= _SLOW_MODE_MAX_WAIT:
                 log.info("send hit RetryAfter %.1fs (group slow mode?) — waiting once, chat=%s",
@@ -934,9 +965,9 @@ async def _send_with_slow_mode(send_call, status, user_id):
     raise _refuse_slow_mode(False)  # safeguard: the loop always returns or raises
 
 
-# Groups: privacy mode OFF hands the bot EVERY group message — without a gate
-# the bot would answer every little thing members say. Addressed = an @mention
-# in the text/caption OR a reply to the bot's own message. In DMs the gate is transparent.
+# Groups: privacy mode OFF hands the bot every group message, so without a gate
+# the bot would answer every little thing members say. Addressed = an @mention in
+# the text or caption. In DMs the gate is transparent.
 _GROUP_BOT_MENTION_RE = re.compile(r"@(?:music_search_mate_bot|music_search_dev_bot)\b")
 
 
@@ -947,15 +978,15 @@ def _addressed_to_bot(update: Update) -> bool:
         return True
     msg = update.message
     text = (msg.text or msg.caption or "") if msg else ""
-    # A reply to the bot's message no longer invokes the bot (user preference) —
-    # in groups only an explicit @mention does
+    # In groups only an explicit @mention invokes the bot; a reply to its message does not.
     return bool(_GROUP_BOT_MENTION_RE.search(text))
 
 
 async def handle_unsupported(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Voice/photo/sticker/files — silence before, an honest reply now.
-    Sits behind anti-flood — a flood of files no longer generates a flood of
-    replies. In groups — only when addressed (@mention/reply to the bot)."""
+    """Voice/photo/sticker/files get an honest reply instead of silence.
+
+    It sits behind anti-flood, so a flood of files does not generate a flood
+    of replies. In groups only when addressed."""
     if not _addressed_to_bot(update):
         return
     user = update.effective_user
@@ -967,9 +998,9 @@ async def handle_unsupported(update: Update, context: ContextTypes.DEFAULT_TYPE)
     await update.message.reply_text(await _t(user.id, "unsupported"))
 
 
-# Ingress anti-flood. Sliding window in bot_data (memory — reset by a restart,
-# fine for anti-flood): shields against storms of any message type BEFORE
-# the pipeline and BEFORE replying (file handler and guests included).
+# Ingress anti-flood. Sliding window in bot_data (process memory, reset by a
+# restart): shields against storms of any message type before the pipeline and
+# before replying (file handler and guests included).
 _FLOOD_WINDOW = 30   # sec
 _FLOOD_MAX = 8       # messages per window
 _FLOOD_WARN_EVERY = 60  # warn at most once a minute
@@ -986,7 +1017,7 @@ def _flood_hit(context, user_id) -> bool:
 
 
 async def _flood_warn(update, context, user_id) -> None:
-    """One warning per window — don't answer spam with spam."""
+    """One warning per window: do not answer spam with spam."""
     uid = user_id or 0
     now = time.time()
     warns = context.bot_data.setdefault("flood_warn", {})
@@ -999,8 +1030,8 @@ async def _flood_warn(update, context, user_id) -> None:
 
 
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    # In groups react only when addressed (@mention of / reply to the bot) —
-    # the gate sits BEFORE anti-flood so group chatter doesn't eat the user's window.
+    # In groups react only when addressed (@mention); the gate sits before
+    # anti-flood so group chatter does not eat the user's flood window.
     if not _addressed_to_bot(update):
         return
     user = update.effective_user
@@ -1011,8 +1042,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text(await _t(user.id, "guest"))
         return
     desc = (update.message.text or "").strip()
-    # Groups: a reply/mention arrives with the @username in the text — strip it,
-    # or the bot's name leaks into the search query
+    # Groups: an @mention arrives with the @username in the text; strip it, or
+    # the bot's name leaks into the search query
     desc = re.sub(r"@(?:music_search_mate_bot|music_search_dev_bot)\b", "", desc).strip()
     if not desc:
         return
@@ -1022,11 +1053,11 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         log.warning("duplicate update dropped (chat=%s)", update.effective_chat.id)
         return
     if len(desc) > 500:
-        # Don't go silent on long input — ask the user to rephrase.
+        # Don't go silent on long input: ask the user to rephrase.
         await update.message.reply_text(await _t(user.id, "too_long"))
         return
 
-    # Moderation layer 1: destructive queries are cut BEFORE the pipeline (no
+    # Moderation layer 1: destructive queries are cut before the pipeline (no
     # LLM/yt calls spent). The reply is short, no lecturing; subtle cases are
     # caught by layer 2 (the block field in LLM#1) inside _do_search.
     _dcat = destructive_prefilter(desc)
@@ -1039,10 +1070,9 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     # per-chat lock: two back-to-back messages in one chat must not start parallel
-    # pipelines — otherwise a race on chat_data / status / q:{id} / rejected_ids.
-    # The second message waits for the first to finish — but NEVER forever
-    # (10.11: a hung delivery held the lock and every following message in
-    # the chat queued on it silently; the black box showed Event.wait).
+    # pipelines, otherwise a race on chat_data / status / q:{id} / rejected_ids.
+    # The second message waits for the first to finish, but never forever: a hung
+    # delivery would otherwise hold the lock with every following message queued.
     _lk = _chat_lock(update.effective_chat.id)
     _lk_held = False
     try:
@@ -1052,10 +1082,10 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         log.error("chat lock wait timed out (chat=%s) — previous request stuck, "
                   "processing unlocked", update.effective_chat.id)
     try:
-        # refinement intercept: within the TTL window after "Уточнить" any text counts as
-        # an edit of the previous query. The state is one-shot, but we pop() it only when
-        # actually entering refinement: rate-limit is checked BEFORE extraction, otherwise
-        # a refusal silently dropped the refinement text and rejected_ids (review 2026-09-03).
+        # refinement intercept: within the TTL window after the refine button any text
+        # counts as an edit of the previous query. The state is one-shot, but it is
+        # popped only when refinement actually starts: the rate limit is checked before
+        # extraction, so a refusal keeps the refinement text and rejected_ids.
         refine = context.chat_data.get("refine")
         refine_armed = bool(refine) and (time.monotonic() - refine.get("ts", 0.0)) <= _REFINE_TTL
         if refine and not refine_armed:
@@ -1073,7 +1103,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
 
         if refine_armed and not _looks_like_url(desc):
-            # A link inside the refine window = a NEW query, not an edit of the old one
+            # A link inside the refine window = a new query, not an edit of the old one
             context.chat_data.pop("refine", None)
             await _handle_refine(update, context, desc, refine)
             return
@@ -1113,7 +1143,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 return
             await _handle_url(update, context, media, user, url, desc)
             return
-        # Malformed link (space/typo) — don't search its remains as text.
+        # Malformed link (space/typo): don't search its remains as text.
         if _looks_malformed_url(desc):
             try:  # log the outcome to the funnel
                 await insert_query(user_id=user.id, correlation_id=uuid4().hex,
@@ -1126,9 +1156,10 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await update.message.reply_text(await _t(user.id, "malformed_url"))
             return
 
-        # A bare "ещё такое же" request with a live context refers to the current track.
-        # Turn it into "similar to <track> — <artist>" and run the regular pipeline
-        # (LLM#1 + reference ban). Without a session "ещё" falls into a plain search and clarify.
+        # A bare "more like this" request with a live context refers to the current
+        # track. Turn it into "similar to <track> - <artist>" and run the regular
+        # pipeline (LLM#1 + reference ban). Without a session it falls into a plain
+        # search and clarify.
         if _is_continuation(desc):
             sess = await get_session(user.id)
             if sess and sess.get("track"):
@@ -1136,14 +1167,13 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 log.info("session continuation user=%s -> similar to %s", user.id, sess["track"])
                 desc = f"похожие на {sess['track']} - {artist}"
 
-        # A lively status from the first second — a random phrase from the
-        # audiophile pool (llm_search._START_PHRASES). Before, the phrase flashed between
-        # "Понимаю запрос…" and the intro (a duplicated start from the ux-review) —
-        # the user couldn't catch it.
+        # A lively status from the first second: a random phrase from the
+        # pool (llm_search._START_PHRASES). No other start text is shown before
+        # the intro, or the phrase flashes by too fast to read.
         status = await update.message.reply_text(await _status_text(update.effective_user.id))
-        # clarification memory (П1): a fragment answering a clarify question keeps
-        # the movie anchor of the last from_source search (None = nothing fresh;
-        # _anchor_for never raises, so the anchor can't break the search)
+        # clarification memory: a fragment answering a clarify question keeps the
+        # anchor of the last from_source search (None = nothing fresh; _anchor_for
+        # never raises, so the anchor can't break the search)
         out = await _do_search(update, context, status, desc,
                                source_anchor=_anchor_for(user.id, desc))
         if out is None:
@@ -1184,15 +1214,15 @@ def _daily_reset_str(lang: str = "ru") -> str:
 async def _check_limits(update, context, user, kind: str) -> tuple[bool, str]:
     """Unified limit gate. kind='search' (LLM pipeline) | 'url' (no LLM).
     Returns (allowed, reason). Daily limits + global budget; the hourly
-    anti-flood is separate — user_rate_limit_per_hour via count_recent in
+    anti-flood is separate: user_rate_limit_per_hour via count_recent in
     callers. Shows the WTP survey on the first limit hit (anti-spam in store)."""
     cfg = context.bot_data["cfg"]
     usage = await get_usage(user.id)
     glob = await get_global_usage()
 
     if kind == "search":
-        # hourly search/url_hourly_limit were cut — they were configured but never
-        # enforced (the real anti-flood is count_recent earlier in the pipeline)
+        # hourly limits are not checked here: the anti-flood is count_recent
+        # earlier in the pipeline
         daily = usage.get("searches", 0)
         d_limit = cfg.search_daily_limit
         g_limit = cfg.global_daily_search_budget
@@ -1203,8 +1233,7 @@ async def _check_limits(update, context, user, kind: str) -> tuple[bool, str]:
         g_limit = 0  # URLs don't count against the global LLM budget
         g_used = 0
 
-    # daily limit (the "3/2" counters were removed from the text — confusing;
-    # "tomorrow" was replaced with the exact reset date)
+    # daily limit (the text names the exact reset date, not a counter)
     if daily >= d_limit:
         await _maybe_wtp(update, context, user, "day", kind, daily)
         return False, await _t(user.id, "day_limit", date=_daily_reset_str(await _lang_of(user.id)))
@@ -1218,8 +1247,8 @@ async def _check_limits(update, context, user, kind: str) -> tuple[bool, str]:
 
 
 async def _sends_over(update, context, user) -> bool:
-    """Daily cap on audio sends. "Не то"/"Похожее" chains bypass the search/URL
-    limits — every send costs a yt-dlp run plus megabytes of upload; the cap
+    """Daily cap on audio sends. Miss/similar chains bypass the search/URL
+    limits, and every send costs a yt-dlp run plus megabytes of upload; the cap
     closes the abuse vector (fb:m is only capped at +3 per query)."""
     cfg = context.bot_data["cfg"]
     try:
@@ -1247,12 +1276,9 @@ async def _maybe_wtp(update, context, user, trigger: str, feature: str, usage_n:
     if not await should_show_survey(user.id):
         return
     await save_survey_shown(user.id, trigger, feature, usage_n)
-    # The markup is built here, from this module: an import of it from
-    # llm_search was an ImportError-P0 once (the name never existed there),
-    # and it crashed _check_limits on the very first limit hit.
+    # The markup is built in this module (_wtp_markup); llm_search does not export it.
     try:
-        # Owner's wording: an honest frame instead of "помоги определиться"
-        # (RU: "help me decide") - enthusiasm, no ads, growing load;
+        # Survey wording: an honest frame (enthusiasm, no ads, growing load);
         # paid content is video only (GB of traffic)
         await update.effective_chat.send_message(
             await _t(user.id, "wtp_survey"), reply_markup=_wtp_markup(await _lang_of(user.id)))
@@ -1265,14 +1291,14 @@ async def _do_search(update, context, status, desc, excluded_ids=None,
                      restart_streak=0, source_anchor=None):
     """Streaming status + search_candidates. Returns SearchOut or None (error already shown).
 
-    excluded_ids — rejected video_ids (refinement), passed to search_candidates for
-    deterministic exclusion before ranking. excluded_artists — _ref_key of rejected
+    excluded_ids: rejected video_ids (refinement), passed to search_candidates for
+    deterministic exclusion before ranking. excluded_artists: _ref_key of rejected
     candidates' channels (a miss streak drops the whole wrong neighborhood).
-    excluded_titles — raw titles of rejected tracks: the same song from ANY other
+    excluded_titles: raw titles of rejected tracks; the same song from any other
     upload/channel is dropped, and restart echo-queries naming them die too.
-    restart_streak — miss count driving the neighbor-window rotation on restart.
-    source_anchor — clarification memory (П1): the remembered from_source source,
-    supplied ONLY by new-text callers (the message path and the broken-URL text
+    restart_streak: miss count driving the neighbor-window rotation on restart.
+    source_anchor: clarification memory, the remembered from_source source,
+    supplied only by new-text callers (the message path and the broken-URL text
     fallback); the core inherits it when its extract leaves the source empty.
     Shared path for new searches and refinements."""
     bothub = context.bot_data["bothub"]
@@ -1284,7 +1310,7 @@ async def _do_search(update, context, status, desc, excluded_ids=None,
         ctx_history = [c for c in ctx_history if c.get("ts", 0) > ctx_after]
 
     # streaming: on_progress edits the status per stage. prog keeps the last text
-    # and timestamp — in pauses between stages a pulse animates the status with dots
+    # and timestamp: in pauses between stages a pulse animates the status with dots
     # so a long ytsearch/LLM call doesn't look like a hang.
     prog = {"intro": "", "last": 0.0, "text": "", "alive": True}
 
@@ -1307,10 +1333,10 @@ async def _do_search(update, context, status, desc, excluded_ids=None,
         except Exception as e:
             if "retry" in str(e).lower() or "RetryAfter" in type(e).__name__:
                 await asyncio.sleep(1.0)  # Telegram Flood control
-            # MessageNotModified / throttle — ignored
+            # MessageNotModified / throttle: ignored
 
     # pulse: if a stage hasn't updated for >2s (long ytsearch/LLM#2), append dots
-    # to the last text — a live signal that the bot is working, not stuck.
+    # to the last text: a live signal that the bot is working, not stuck.
     async def _pulse():
         dots = 0
         deadline = _indicator_now() + _INDICATOR_MAX_LIFETIME
@@ -1328,7 +1354,7 @@ async def _do_search(update, context, status, desc, excluded_ids=None,
 
     pulse = asyncio.create_task(_pulse())
     # Telegram-side "bot is alive" indicator (typing dots in the chat) while the
-    # search runs: send_chat_action lives ~5s — send in a loop every 4.5s.
+    # search runs: send_chat_action lives ~5s, so it is sent in a loop every 4.5s.
     async def _action_loop():
         deadline = _indicator_now() + _INDICATOR_MAX_LIFETIME
         try:
@@ -1354,21 +1380,21 @@ async def _do_search(update, context, status, desc, excluded_ids=None,
         await _log_outcome(update.effective_user.id, desc, "limit",
                            latency_ms=int((time.monotonic() - _t_search0) * 1000),
                            chat_type=update.effective_chat.type if update.effective_chat else None)
-        # without cancel both indicator tasks lived forever
-        # (typing every 4.5s indefinitely, stacking on every refusal)
+        # both indicator tasks must be cancelled here, or they keep typing every
+        # 4.5s and stack on every refusal
         prog["alive"] = False
         pulse.cancel()
         actions.cancel()
         await status.edit_text(reason)
         return None
 
-    # Exact-repeat cache (П1): a CLEAN first search whose normalized text was
-    # delivered before is replayed from services/search_cache — no LLM, no
-    # ytsearch. Only the context-free, exclusion-free shape may be served from
-    # cache: a refinement (excluded_ids/artists/titles, restart_streak) or a
-    # chat with live context (ctx_history) produced an answer shaped by state
-    # the next asker does not have — those always run the live pipeline.
-    # The replay guards (no-repeat for THIS user, live demotion) run on every
+    # Exact-repeat cache: a clean first search whose normalized text was
+    # delivered before is replayed from services/search_cache, with no LLM and
+    # no ytsearch. Only the context-free, exclusion-free shape may be served
+    # from cache: a refinement (excluded_ids/artists/titles, restart_streak) or
+    # a chat with live context (ctx_history) produced an answer shaped by state
+    # the next asker does not have, so those always run the live pipeline.
+    # The replay guards (no-repeat for this user, live demotion) run on every
     # hit inside search_cache; the rate-limit gate above has already counted.
     if (search_cache.is_cacheable(desc, None) and not ctx_history
             and not (excluded_ids or excluded_artists or excluded_titles)
@@ -1395,14 +1421,14 @@ async def _do_search(update, context, status, desc, excluded_ids=None,
         except Exception:
             log.warning("search cache replay failed", exc_info=True)
 
-    # v1.10: one search = one Langfuse trace. trace_id = correlation_id (uuid4.hex),
-    # the same value goes to insert_query — the "log <-> DB <-> trace" link. Without
+    # One search = one Langfuse trace. trace_id = correlation_id (uuid4.hex),
+    # the same value goes to insert_query: the "log <-> DB <-> trace" link. Without
     # keys SearchTrace is a no-op; the pipeline never notices.
     trace = SearchTrace(uuid4().hex, update.effective_user.id,
                         update.effective_chat.id if update.effective_chat else None, desc,
                         name=(desc or "")[:60] or "search")
-    # clarification memory (П1): source_anchor is forwarded only when set, so the
-    # no-anchor call shape stays exactly the pre-П1 one
+    # clarification memory: source_anchor is forwarded only when set, so a
+    # no-anchor call carries no extra keyword
     _sc_kwargs = dict(
         context=ctx_history,
         excluded_ids=excluded_ids,
@@ -1439,7 +1465,7 @@ async def _do_search(update, context, status, desc, excluded_ids=None,
     prog["alive"] = False
     pulse.cancel()
     actions.cancel()
-    # Moderation layer 2: LLM#1 classified the query as destructive —
+    # Moderation layer 2: LLM#1 classified the query as destructive:
     # the same short refusal; YouTube is never touched.
     if getattr(out, "block", ""):
         log.warning("destructive query blocked (llm) cat=%s user=%s",
@@ -1460,11 +1486,10 @@ async def _do_search(update, context, status, desc, excluded_ids=None,
     return out
 
 
-# Download-fallback quality gate (prod case 04.11 "дип перпл кинг оф дримс",
-# RU transliteration of "deep purple king of dreams"):
-# the user was promised the FIRST candidate; a fallback whose score dropped more
-# than this far below it is a different track in practice (1.0 -> 0.3 silently
-# delivered a wrong musical) and must never be auto-delivered.
+# Download-fallback quality gate: the user was promised the first candidate; a
+# fallback whose score dropped more than this far below it is a different track
+# in practice (a 1.0 -> 0.3 drop delivered a wrong track) and must never be
+# auto-delivered.
 _DROP_TOLERANCE = 0.35
 
 
@@ -1472,8 +1497,8 @@ _INJECTION_JOKE_RE = re.compile(r"^login:\s*(.+?)\s*,\s*password:\s*(.+?)\s*$", 
 
 
 def _injection_lines(joke: str) -> list:
-    """Строка-шутка из движка по строкам: «login: your mom» и «password: is
-    fat»; текст другого вида остаётся одной строкой."""
+    """Split the engine's joke line into lines: the "login: ..." and "password: ..."
+    parts become two lines; any other text stays a single line."""
     m = _INJECTION_JOKE_RE.match((joke or "").strip())
     if not m:
         return [(joke or "").strip()]
@@ -1481,9 +1506,8 @@ def _injection_lines(joke: str) -> list:
 
 
 def _injection_notice(joke: str, way_on: str, tag: str) -> str:
-    """Итоговый текст заглушки-реакции на промпт-инъекцию (28.11.2026,
-    замысел владельца): строки с «реквизитами», ярлык «не потеряй» и
-    подсказка, что писать дальше, на языке пользователя."""
+    """Final text of the reaction to a prompt injection: the "credentials" lines,
+    the tag and a hint on what to write next, in the user's language."""
     lines = _injection_lines(joke)
     return "\n".join([line for line in lines if line] + [f"📌 {tag}", "", (way_on or "").strip()]).strip()
 
@@ -1493,9 +1517,9 @@ _INJECTION_SPIN = "⣾⣽⣯⣟"
 
 
 def _injection_progress(hack: str, found: str) -> list:
-    """Кадры «взлома» для розыгрыша (выбор владельца 29.11, вариант «Собери
-    сам»): спиннер, подпись и текстовая полоса, последний кадр «файл найден».
-    Сайт показывает тот же сценарий полосой в окне терминала."""
+    """Frames of the fake "hack" for the prank: a spinner, a caption and a text
+    bar, with "file found" as the last frame. The site shows the same scenario
+    as a bar in the terminal window."""
     frames = []
     for i, fill in enumerate((1, 3, 6, 8)):
         frames.append(f"{_INJECTION_SPIN[i]} {hack} [{'█' * fill}{'░' * (_INJECTION_BAR - fill)}] {fill * 10}%")
@@ -1506,12 +1530,12 @@ def _injection_progress(hack: str, found: str) -> list:
 async def _reveal_injection_notice(status, joke: str, tag: str, way_on: str,
                                    delay: float = 0.35, hack: str = "",
                                    found: str = "") -> None:
-    """Розыгрыш собирается по шагам (просьба владельца 29.11: строка должна
-    появляться как троллинг). Telegram не анимирует текст, поэтому правки
-    одного сообщения: кадры «взлома» с полосой (если есть подписи), затем
-    login с курсором, password с курсором, ярлык и подсказка. Сбой правки не
-    мешает: итоговый текст ставится всегда (с тремя попытками, если Telegram
-    прижмёт частые правки)."""
+    """Reveal the prank step by step: a line appears one part at a time. Telegram
+    does not animate text, so one message is edited in turn: the "hack" bar
+    frames (when the captions are given), then login with a cursor, password
+    with a cursor, the tag and the hint. A failed edit does not matter: the
+    final text is always set (with three attempts, in case Telegram throttles
+    frequent edits)."""
     lines = _injection_lines(joke)
     caret = "\u258c"
     steps = _injection_progress(hack, found) if hack and found else []
@@ -1553,21 +1577,20 @@ async def _finish_search(update, context, status, out, desc, user):
 
     # auto-download is decided by the rule-based match-score, not LLM confidence.
     # should_auto_download: from_source is always preview (1/8 hit); this_track at
-    # score>=0.65, similar at >=0.85. Thresholds per intent — this_track is softer
+    # score>=0.65, similar at >=0.85. Thresholds per intent: this_track is softer
     # (exact comparison target + both+fid bonus), similar is stricter (we trust the LLM rank).
     best = out.candidates[out.best_index] if 0 <= out.best_index < len(out.candidates) else None
     # Even past the auto-download threshold, an ambiguous choice (a close second
     # candidate or low confidence) shows the top-3 instead of downloading one version.
     ambiguous = is_ambiguous(out.candidates, out.best_index, out.confidence)
-    # (2026-11-14) Artist-only scope (prod 14.11: "ввожу просто название группы —
-    # хочу только её песни"): a bare band name means the songs of THIS band, and
-    # no single track is a safe guess — never auto-download in that mode; the
+    # Artist-only scope: a bare band name means the songs of this band, and no
+    # single track is a safe guess, so never auto-download in that mode; the
     # user picks the song from the preview (see the branch below the degraded
     # one). getattr: scope_artist is core-owned and may be absent.
     _artist_only = bool(getattr(out, "scope_artist", ""))
-    # (2026-11-16) variant request: the ORIGINAL must not auto-download -
-    # the user asked for the slowed/sped/... edit, non-variant candidates
-    # only preview (want_variant plumbing, match_score._variant_upload)
+    # Variant request: the original must not auto-download. The user asked for
+    # the slowed/sped/... edit, so non-variant candidates only preview
+    # (want_variant plumbing, match_score._variant_upload).
     _want_variant = str((out.signals or {}).get("variant") or "")
     auto = (bool(best) and should_auto_download(out.intent, best.match_score,
                                                 want_variant=_want_variant,
@@ -1576,8 +1599,9 @@ async def _finish_search(update, context, status, out, desc, user):
             and not ambiguous and not _artist_only)
 
     # Persist match_score and the auto/preview decision to queries so Store logs can
-    # measure hit-rate per threshold (which match_score actually earns a "То").
-    # Since v1.10 correlation_id is the Langfuse trace_id (uuid4.hex); before v1.10 it was str(user.id).
+    # measure hit-rate per threshold (which match_score actually earns a hit).
+    # correlation_id is the Langfuse trace_id (uuid4.hex), or str(user.id) when
+    # there is no trace.
     trace = getattr(out, "trace", None)
     # query outcome for the funnel (ok/clarify/empty) + latency from _do_search
     _outcome = ("clarify" if (out.need_clarify and out.clarify_question)
@@ -1600,28 +1624,28 @@ async def _finish_search(update, context, status, out, desc, user):
         llm_model=getattr(context.bot_data.get("cfg"), "llm_model", None),
     )
     # desc and rejected_ids are needed for refinement: desc is the original query to
-    # merge with the edit; rejected_ids accumulate on "Не то" and feed the next search's exclude.
+    # merge with the edit; rejected_ids accumulate on a miss and feed the next search's exclude.
     # State goes to chat_data + SQLite (survives restarts), not memory alone.
     await _save_state(context, query_id, {
         "candidates": out.candidates, "confidence": out.confidence,
         "best_index": out.best_index, "verdict": out.verdict, "intro": out.intro,
         "desc": desc, "rejected_ids": [],
-        # for the "Похожее" cache (same reference) and refinement reranking
+        # for the similar cache (same reference) and refinement reranking
         "intent": out.intent, "reference": out.reference, "ts": time.time(),
-        # (2026-11-14) target artist/track of the search (artist-only scope, prod
-        # 14.11): survives into the callback state so the "Не то" restart can
-        # keep the target artist out of the channel ban (see the fb-miss path).
-        # getattr: the field is core-owned; a None never reaches JSON.
+        # target artist/track of the search (artist-only scope): survives into
+        # the callback state so the miss restart can keep the target artist out
+        # of the channel ban (see the fb-miss path). getattr: the field is
+        # core-owned; a None never reaches JSON.
         "target": getattr(out, "target", None) or {},
     })
     context.chat_data["last_qid"] = query_id
     # usage accounting (LLM search)
     await incr_usage(user.id, "searches")
 
-    # Clarification memory (П1, prod 12.11): a completed from_source search fixes
-    # the source for this user's follow-up texts — fragments answering a clarify
-    # question inherit it (via _anchor_for) instead of drifting to other movies.
-    # A later from_source overwrites; other intents leave the store to the TTL.
+    # Clarification memory: a completed from_source search fixes the source for
+    # this user's follow-up texts; fragments answering a clarify question inherit
+    # it (via _anchor_for) instead of drifting to other works. A later from_source
+    # overwrites; other intents leave the store to the TTL.
     _remember_source_anchor(user.id, out)
 
     # branch 1: the model asks for a clarification (query too vague)
@@ -1637,9 +1661,9 @@ async def _finish_search(update, context, status, out, desc, user):
              bool(getattr(out, "degraded", False)),
              trace.trace_id[:8] if trace else "-")
     # LLM-less fallback (bothub down): candidates are in raw YouTube order with
-    # no verdict — auto-downloading the top was a prod miss (03.11: a vibe query
-    # auto-sent a title-similar track). Instead: the owner's honest notice +
-    # a preview list, the miss chain works from the chosen card as usual.
+    # no verdict, so the top one is never auto-downloaded (it can be only
+    # title-similar). Instead: an honest notice + a preview list; the miss chain
+    # works from the chosen card as usual.
     if getattr(out, "degraded", False):
         if trace:
             trace.finish(output={"decision": "degraded_preview",
@@ -1652,12 +1676,12 @@ async def _finish_search(update, context, status, out, desc, user):
         else:
             await status.edit_text(await _t(update.effective_user.id, "nothing_found"))
         return
-    # (2026-11-14) Artist-only scope: the preview IS the answer here — the user
-    # named a band and picks the song from its list (the existing pk: pick
-    # buttons + the saved state drive the download). Guarded on _artist_only
-    # alone: every other path keeps the 2026-11-01 single+download decision.
-    # Reuses _render_preview with the core's out.intro as the head line — no
-    # new locale strings.
+    # Artist-only scope: the preview is the answer here. The user named a band
+    # and picks the song from its list (the pk: pick buttons + the saved state
+    # drive the download). Guarded on _artist_only alone: every other path
+    # delivers a single track with the download (see below). Reuses
+    # _render_preview with the core's out.intro as the head line, with no new
+    # locale strings.
     if _artist_only and best:
         text, markup = _render_preview(query_id, out.candidates, out.verdict,
                                        out.intro, lang=await _lang_of(user.id))
@@ -1666,16 +1690,15 @@ async def _finish_search(update, context, status, out, desc, user):
             trace.finish(output={"decision": "artist_scope_preview",
                                  "best": best.title})
         return
-    # Owner decision 2026-11-01: ONE result delivered immediately with the track
-    # downloaded; the send is always "card (cover + facts) -> tagged audio".
-    # Preview/carousel was removed from the main path: quality is worked through via
-    # buttons on the audio ("Не то" = the next candidate via the miss chain, "Уточнить", "Похожее").
+    # One result is delivered immediately with the track downloaded; the send is
+    # always "card (cover + facts) -> tagged audio". There is no preview/carousel on
+    # the main path: quality is worked through via buttons on the audio (miss = the
+    # next candidate via the miss chain, refine, similar).
     sp_decide = trace.span("decide", input={"intent": out.intent,
                                             "match_score": best.match_score if best else None}) if trace else None
-    # Designed with the owner: the card is ONE audio message with the cover in the
-    # player (thumbnail + ID3) and a structured caption; a separate photo card is
-    # not sent (complaint: "сперва картинка, потом песня - должно быть одним"
-    # = RU "first the picture, then the song - it should be one").
+    # The card is one audio message with the cover in the player (thumbnail +
+    # ID3) and a structured caption; a separate photo card is not sent (the
+    # picture and the song must arrive as one message).
     if sp_decide:
         sp_decide.finish(output={"decision": "single+download"})
 
@@ -1688,10 +1711,9 @@ async def _finish_search(update, context, status, out, desc, user):
                                  "best": best.title if best else None})
 
     if best and out.signals.get("injection") and out.intro:
-        # (28.11.2026, замысел владельца) Заглушка-реакция на промпт-инъекцию:
-        # бот «ведётся» и выдаёт трек. Строка-шутка остаётся над аудио:
-        # статус-сообщение становится ею и дальше не трогается (status = None),
-        # а трек едет обычным путём.
+        # Reaction to a prompt injection: the bot plays along and still delivers
+        # a track. The joke line stays above the audio: the status message becomes
+        # it and is not touched further (status = None); the track goes the usual way.
         if status:
             await _reveal_injection_notice(
                 status, out.intro, await _t(user.id, "reaction_tag"),
@@ -1703,12 +1725,10 @@ async def _finish_search(update, context, status, out, desc, user):
                            query_id=query_id, video_id=best.video_id)
 
     if best:
-        # Audio head start (owner complaint 04.11: the user sat waiting between
-        # the card and the file because the download only began after the card
-        # path did). The winner is already decided here, so its download starts
-        # NOW and runs in parallel with the card render/send inside _send_track;
-        # the audio send then only awaits it. The cached file_id fast path stays
-        # first: a track already sent once spawns no download task at all.
+        # Audio head start: the winner is already decided here, so its download
+        # starts now and runs in parallel with the card render/send inside
+        # _send_track; the audio send then only awaits it. The cached file_id
+        # fast path stays first: a track already sent once spawns no download task.
         head = None
         try:
             _hit = await get_cached_file(best.video_id)
@@ -1721,9 +1741,9 @@ async def _finish_search(update, context, status, out, desc, user):
                 best.url or f"https://www.youtube.com/watch?v={best.video_id}",
                 on_progress=_dl_progress_cb(status, update.effective_user.id))
         # download fallback: on error (403, etc.) try the next candidate, up to 2
-        # attempts — but only while the fallback is a comparable match. A next
+        # attempts, but only while the fallback is a comparable match. A next
         # candidate may be auto-delivered only if its score is within
-        # _DROP_TOLERANCE of the FIRST candidate (the one the user was promised).
+        # _DROP_TOLERANCE of the first candidate (the one the user was promised).
         # The head start only covers the best; a fallback candidate's download
         # starts at the moment it is tried (no pre-fetch of runner-ups).
         for offset in range(min(2, len(out.candidates))):
@@ -1745,11 +1765,11 @@ async def _finish_search(update, context, status, out, desc, user):
                 return  # the honest slow-mode text is already in the status
             if ok:
                 _trace_finish()
-                # Exact-repeat cache (П1): remember fresh successful answers —
-                # the next identical clean first search replays without
-                # LLM/ytsearch. Guarded replays (from_search_cache) are never
-                # re-put: the guard's per-user best shift must not bake into
-                # the shared entry. search_cache.put swallows its own errors.
+                # Exact-repeat cache: remember fresh successful answers; the next
+                # identical clean first search replays without LLM/ytsearch. Guarded
+                # replays (from_search_cache) are never re-put: the guard's per-user
+                # best shift must not bake into the shared entry. search_cache.put
+                # swallows its own errors.
                 if (search_cache.is_cacheable(desc, out.intent)
                         and not getattr(out, "from_search_cache", False)):
                     try:
@@ -1763,14 +1783,14 @@ async def _finish_search(update, context, status, out, desc, user):
         # dead end: every attempt failed or was gated out by match quality
         if best.score >= _DROP_TOLERANCE:
             # The good match exists but YouTube refuses to give it up, and the
-            # remaining candidates are much worse ones — an honest refusal naming
+            # remaining candidates are much worse ones: an honest refusal naming
             # the promised track instead of a silently wrong file.
             _trace_finish("download-refused-quality")
             if status:
                 await status.edit_text(await _t(update.effective_user.id, "dl_refused",
                                                 title=_button_label(best.title, best.channel)))
         else:
-            # Nothing in the pool was even close to the query — the generic
+            # Nothing in the pool was even close to the query: the generic
             # all-failed text (no title worth naming).
             _trace_finish()
             if status:
@@ -1783,9 +1803,9 @@ async def _finish_search(update, context, status, out, desc, user):
 
 async def _try_sim_from_pool(update, context, user, status, media,
                               query_id, store, cur, artist) -> bool:
-    """A repeated "Похожее" for the same reference -> the next unseen candidate
-    from the saved pool, without LLM or ytsearch (2-3s instead of 25-38s).
-    False = cache miss; the caller runs a full search."""
+    """A repeated similar request for the same reference -> the next unseen
+    candidate from the saved pool, without LLM or ytsearch (2-3s instead of
+    25-38s). False = cache miss; the caller runs a full search."""
     last_qid = context.chat_data.get("last_qid")
     if not last_qid or last_qid != query_id:
         return False
@@ -1794,7 +1814,7 @@ async def _try_sim_from_pool(update, context, user, status, media,
         return False
     prev_ref = (store.get("reference") or {}).get("artist") or ""
     if not prev_ref or _ref_key(prev_ref) != _ref_key(artist):
-        return False  # "Похожее" for a different track - a real search is needed
+        return False  # similar for a different track: a real search is needed
     sess = await get_session(user.id)
     shown = set((sess or {}).get("shown_ids") or [])
     shown.add(cur.video_id)
@@ -1805,8 +1825,8 @@ async def _try_sim_from_pool(update, context, user, status, media,
     nxt = cands[0]
     log.info("sim cache hit: ref=%r -> next from pool %r (shown=%d)",
              artist, nxt.title[:40], len(shown))
-    # rank must be nxt's index in store["candidates"] — with rank=0
-    # the fb/sim buttons addressed candidates[0] (a different track)
+    # rank must be nxt's index in store["candidates"]: with rank=0 the fb/sim
+    # buttons would address candidates[0] (a different track)
     try:
         nxt_rank = store["candidates"].index(nxt)
     except ValueError:
@@ -1824,14 +1844,15 @@ async def _try_sim_from_pool(update, context, user, status, media,
 
 async def _handle_refine(update, context, comment, refine):
     """Refine the previous query: merge the original desc + the comment,
-    exclude rejected video_ids, run a new search. Rate-limit is already checked
-    by the caller (handle_message) BEFORE the refine state is extracted — no need
-    to duplicate it here: the state is only taken once the limit passes (review 2026-09-03)."""
+    exclude rejected video_ids, run a new search. The rate limit is already
+    checked by the caller (handle_message) before the refine state is extracted,
+    so it is not duplicated here: the state is only taken once the limit passes."""
     user = update.effective_user
     original_desc = (refine.get("desc") or "").strip()
     excluded = set(refine.get("rejected_ids") or set())
-    # Exclude the shown cache (session shown_ids) together with the explicitly rejected —
-    # "a different variant" must not return already delivered tracks, including ones from earlier refinement rounds.
+    # Exclude the shown cache (session shown_ids) together with the explicitly
+    # rejected: "a different variant" must not return already delivered tracks,
+    # including ones from earlier refinement rounds.
     sess = await get_session(user.id)
     if sess:
         excluded |= set(sess.get("shown_ids") or [])
@@ -1840,7 +1861,7 @@ async def _handle_refine(update, context, comment, refine):
         await update.message.reply_text(await _t(update.effective_user.id, "empty_feedback"))
         return
     # Structure it: explicit ORIGINAL_QUERY / REFINEMENT markers, the edit wins.
-    # Otherwise LLM#1 may read the two parts as two contradictory queries (flagship cross-check).
+    # Otherwise LLM#1 may read the two parts as two contradictory queries.
     combined = (f"ORIGINAL_QUERY: {original_desc}\n\n"
                 f"REFINEMENT: {comment}\n\n"
                 f"(REFINEMENT корректирует ORIGINAL_QUERY; при конфликте приоритет за REFINEMENT)")
@@ -1863,16 +1884,16 @@ async def _handle_refine(update, context, comment, refine):
         if out is not None:
             await _finish_search(update, context, status, out, combined, user)
             return
-        # (2026-11-27) The pool path gave up (under three
-        # candidates left, a silent model, or the rerank gate: nothing usable)
-        # and the full search below runs under its own trace. Close the pool
-        # trace here, otherwise it stays open in Langfuse without a decision.
+        # The pool path gave up (under three candidates left, a silent model, or
+        # the rerank gate: nothing usable) and the full search below runs under
+        # its own trace. Close the pool trace here, otherwise it stays open in
+        # Langfuse without a decision.
         rtrace.finish(output={"decision": "pool-degraded"})
 
     out = await _do_search(update, context, status, combined, excluded_ids=excluded)
     if out is None:
         # The search failed, but refine was already popped in handle_message. Restore the
-        # state (without comment) so the user can retry the refinement instead of retyping (flagship cross-check).
+        # state (without comment) so the user can retry the refinement instead of retyping.
         refine.update({"ts": time.monotonic()})
         context.chat_data["refine"] = refine
         return
@@ -1894,13 +1915,13 @@ async def _handle_url(update, context, media, user, url, desc):
     except Exception:
         log.exception("extract_url_meta failed: %s", url)
         # Don't creatively interpret a broken URL as from_source. If the message has
-        # meaningful words besides the link — search those; otherwise clarify.
+        # meaningful words besides the link: search those; otherwise clarify.
         rest = _URL_RE.sub("", desc).strip()
         if len(rest) < 3:
             await status.edit_text(await _t(update.effective_user.id, "link_read_hint"))
             return
         await status.edit_text(await _t(update.effective_user.id, "link_read_desc"))
-        # the words around a broken link are a NEW user text -> the anchor applies (П1)
+        # the words around a broken link are a new user text -> the anchor applies
         out = await _do_search(update, context, status, rest,
                                source_anchor=_anchor_for(user.id, rest))
         if out is not None:
@@ -1915,9 +1936,7 @@ async def _handle_url(update, context, media, user, url, desc):
     title = meta.get("title") or url
     dur = meta.get("duration") or 0
 
-    # Owner's variant A: URL -> Audio/Video buttons
-    # (the layout the previous bot used, familiar to migrating users).
-    # Audio = m4a as now, Video = quality picker.
+    # A URL gets Audio/Video buttons. Audio = m4a; Video = the quality picker.
     _lang = await _lang_of(update.effective_user.id)
     kb = InlineKeyboardMarkup([
         [InlineKeyboardButton(_kbt(_lang, "audio"), callback_data=f"dl:aud:{vid}"),
@@ -1939,11 +1958,11 @@ async def _handle_url(update, context, media, user, url, desc):
 def _split_yt_reference(title: str) -> tuple[str, str]:
     """("Artist", "Track") from a raw YouTube title, or ("", "").
 
-    URL tracks carry ad junk in the title ("Ry Cooder – Dior wild man (Full
-    Official Track) Johnny Depp DIOR..."): the artist sits before the dash
-    separator and the track part survives only until the first bracket.
-    Any dash form (-, –, —); the artist is sanity-checked (length, not a
-    pseudo-artist) before being trusted as a similar-reference.
+    URL tracks carry ad junk in the title (for example
+    "Artist - Track (Official Video) Brand..."): the artist sits before the
+    dash separator and the track part survives only until the first bracket.
+    Any dash form (hyphen, en dash, em dash); the artist is sanity-checked
+    (length, not a pseudo-artist) before being trusted as a similar-reference.
     """
     t = (title or "").strip()
     parts = re.split(r"\s+[-\u2013\u2014]\s+", t, maxsplit=1)
@@ -1982,7 +2001,7 @@ def _button_label(title: str, channel: str) -> str:
 
 def _visible_candidates(candidates):
     """Top-3 preview: candidates with a nonzero score (explicitly rated relevant
-    by LLM#2). If all scores are 0.0 (the LLM failed) — show them all. Returns
+    by LLM#2). If all scores are 0.0 (the LLM failed), show them all. Returns
     [(rank, candidate)] where rank is the index in the full candidates list
     (for the pk callback), not the position in the preview."""
     scored = [(i, c) for i, c in enumerate(candidates) if c.score > 0.0]
@@ -1991,13 +2010,11 @@ def _visible_candidates(candidates):
 
 def _next_fresh_index(candidates, rank: int, rejected_ids) -> int:
     """The miss chain's next candidate: the first index after `rank` that is
-    NOT the same RECORD as any rejected candidate. Same-record identity, not
-    exact key equality (live 06.11, Iron Man 2: the rejected
-    «AC/DC - Shoot To Thrill (Iron Man 2 Version)» was followed by
-    «AC/DC - Shoot to Thrill - Iron Man 2 Version» — the version tag without
-    brackets cleans to a DIFFERENT exact key, so the old guard served the
-    same song under another upload). _same_record also matches >= 2-token
-    subsets, mirroring the search-level title exclusion."""
+    not the same record as any rejected candidate. Same-record identity, not
+    exact key equality: the same song titled once with a bracketed version tag
+    and once with that tag after a dash cleans to a DIFFERENT exact key, so key
+    equality would serve the same song under another upload. _same_record also
+    matches >= 2-token subsets, mirroring the search-level title exclusion."""
     from services.pipelines._diversity import _same_record, _title_tokens
     rejected = {t for t in (_title_tokens(c.title) for c in candidates
                             if c.video_id in (rejected_ids or []))
@@ -2019,13 +2036,9 @@ _VERDICT_ADVICE_RE = re.compile(
 
 
 def _sanitize_verdict(v: str) -> str:
-    """The ranker sometimes appends ADVICE to its verdict (11.11 live:
-    «Музыку к фильму... написали The Dust Brothers. Пожалуйста, укажите
-    правильное имя исполнителя в ID3-тегах вашего файла» - RU: "the film
-    score was written by The Dust Brothers. Please set the correct artist
-    name in the ID3 tags of your file"). Facts stay, instruction sentences
-    are dropped - the bot itself handles file tags, the user asked for
-    nothing."""
+    """The ranker sometimes appends advice to its verdict, e.g. a request to fix
+    the ID3 tags of the file. Facts stay, instruction sentences are dropped: the
+    bot itself handles file tags, and the user asked for no such thing."""
     v = (v or "").strip()
     if not v:
         return v
@@ -2036,8 +2049,8 @@ def _sanitize_verdict(v: str) -> str:
 
 def _render_preview(query_id, candidates, verdict="", intro="", lang="ru"):
     """Text + keyboard of the top-3 preview. Shared by the initial send and by
-    RESTORING the preview after the chosen download failed (before, the buttons
-    were burned and the user got stuck)."""
+    restoring the preview after the chosen download failed, so the user is
+    never left without buttons."""
     top = _visible_candidates(candidates)
     lines = [(intro + "\n\n") if intro else ""]
     lines.append("Вот что нашёл. Какой качаем?")
@@ -2055,19 +2068,18 @@ def _render_preview(query_id, candidates, verdict="", intro="", lang="ru"):
     return "\n".join(lines), InlineKeyboardMarkup(rows)
 
 
-# The zombie carousel chain was removed (_card_text/_carousel_markup/
-# _send_card/_show_top3 + the cr: callback below) — the path is single+download,
-# no new cr: buttons are created. Living neighbors: _render_preview/
-# _visible_candidates (pk fallback) are untouched.
+# There is no carousel: the main path is a single track with its download and
+# no cr: buttons are created. _render_preview/_visible_candidates serve the
+# pk fallback.
 
 
 async def _remember_session_and_ref(context, update, query_id, track, artist, track_name):
     """Canonical artist/track for the MLT reference + the session.
 
     Single point for the download path and the cache-hit path (there meta is
-    unavailable, but canonical fields arrive from file_cache). "Похожее" takes
-    the clean reference (not raw title/channel); "ещё такое же" on the next
-    message resolves through the session via get_session."""
+    unavailable, but canonical fields arrive from file_cache). The similar
+    button takes the clean reference (not raw title/channel); a "more like this"
+    on the next message resolves through the session via get_session."""
     last_query = ""
     if query_id:
         st = await _load_state(context, query_id)
@@ -2087,7 +2099,7 @@ async def _remember_session_and_ref(context, update, query_id, track, artist, tr
 
 
 async def _is_degraded(context) -> bool:
-    """Degraded mode — the global budget is exhausted.
+    """Degraded mode: the global budget is exhausted.
     Search still works; a link is sent instead of the file. Graceful when cfg is absent."""
     try:
         cfg = context.bot_data.get("cfg")
@@ -2102,7 +2114,7 @@ async def _is_degraded(context) -> bool:
 async def _send_track(update, context, status, media, query_id, rank, candidates, track, confidence, verdict="", keyboard="feedback", head=None):
     """Send one track: cached file_id fast path -> early cover card (while the
     download runs) -> audio. `head` is a pre-started download of this track
-    (from _finish_search); without one the download starts here — still in
+    (from _finish_search); without one the download starts here, still in
     parallel with the card, only a candidate fallback downloads inline-first."""
     metadata_svc = context.bot_data["metadata"]
     kb = _reply_keyboard(query_id, rank, keyboard, vid=track.video_id,
@@ -2127,12 +2139,13 @@ async def _send_track(update, context, status, media, query_id, rank, candidates
                      _INDICATOR_MAX_LIFETIME)
 
     _ua = asyncio.create_task(_upload_action())
-    # net for the exits that cancel nothing (six of these loops outlived their
-    # handlers by 22.11): the loop dies with this handler task, however it ends
+    # net for the exits that cancel nothing: the loop dies with this handler
+    # task, however it ends
     _tie_to_current_task(_ua)
 
-    # tg_file_id cache keyed by video_id. The track was sent before — send by file_id,
-    # no repeated download (yt-dlp/ffmpeg) or re-upload. Canonical metadata sits next to the file_id.
+    # tg_file_id cache keyed by video_id: a track sent before goes by file_id,
+    # with no repeated download (yt-dlp/ffmpeg) or re-upload. Canonical metadata
+    # sits next to the file_id.
     if track.video_id:
         try:
             cached = await get_cached_file(track.video_id)
@@ -2149,8 +2162,8 @@ async def _send_track(update, context, status, media, query_id, rank, candidates
                 bio=cached.get("bio") or "",
                 bio_about="artist" if cached.get("bio") else "",
             )
-            # canonize cached cards too: pre-fix rows may still carry a film
-            # title as the artist; normal artists fast-path with no network
+            # canonize cached cards too: old cache rows may carry a film title
+            # as the artist; normal artists fast-path with no network
             try:
                 _canon_c = await canonize_artist(
                     cached_meta.artist, cached_meta.track, metadata_svc)
@@ -2158,8 +2171,8 @@ async def _send_track(update, context, status, media, query_id, rank, candidates
                     cached_meta.artist = _canon_c
             except Exception:
                 log.debug("canonize_artist (cached card) failed %s", track.video_id)
-            # Auto-facts were removed — the sonar fact is button-only (💡;
-            # $0.008 a call; 30d cache). Sonar stays ONLY as a fallback for an empty bio.
+            # The sonar fact is button-only ($0.008 a call; 30d cache). Sonar is
+            # used here only as a fallback for an empty bio.
             if not _clean_bio(cached_meta.bio):
                 # L2 EN bio (free, cross-restart) before the paid sonar fallback
                 cached_meta.bio = await _bio_l2_en(cached_meta.artist)
@@ -2180,7 +2193,7 @@ async def _send_track(update, context, status, media, query_id, rank, candidates
             if _aw_l2 and not Path(_aw_l2).exists():
                 _aw_l2 = None
             if not _aw and not _aw_l2 and cached_meta.artist and cached_meta.track:
-                # Old cache rows (from before artwork_url existed) lack the URL —
+                # Old cache rows (from before artwork_url existed) lack the URL:
                 # refetch the cover by the canonical pair and persist it to the cache
                 # so the self-heal doesn't repeat on every hit
                 _aw = await metadata_svc.refetch_artwork(
@@ -2216,19 +2229,24 @@ async def _send_track(update, context, status, media, query_id, rank, candidates
                     )
                 await _send_with_slow_mode(_cached_send, status,
                                            update.effective_user.id)
-                if status:
-                    await status.delete()
             except _SlowModeRefused:
-                # slow mode hit the cache path too — a re-download would face
+                # slow mode hit the cache path too: a re-download would face
                 # the same window; propagate (the function-level handler cancels
-                # the indicator, the caller stops the loop honestly)
+                # the indicator, the caller stops the loop)
                 _discard_head(head)  # a pre-started download is now pointless
                 raise
             except Exception:
-                # file_id went stale / network — fall through to the regular download below
+                # file_id went stale / network: fall through to the regular download below
                 # (a pre-started head, if any, is still exactly what is needed)
                 log.exception("send_audio cached failed (fallback to download): %s", track.video_id)
             else:
+                # the file went out: a failed status delete must not start
+                # a repeated download
+                try:
+                    if status:
+                        await status.delete()
+                except Exception as e:
+                    log.debug("status delete after cached send failed: %s", str(e)[:80])
                 await insert_event(user_id=update.effective_user.id, kind="cache_hit",
                                    query_id=query_id, video_id=track.video_id)
                 await _remember_session_and_ref(
@@ -2240,7 +2258,7 @@ async def _send_track(update, context, status, media, query_id, rank, candidates
 
     m4a_path, thumb, art = None, None, None
     art0 = None  # artwork of the early card (cleaned alongside the rest)
-    # Degraded mode — send a link instead of the file
+    # Degraded mode: send a link instead of the file
     if await _is_degraded(context):
         _btn = _button_label(track.title, track.channel)
         _url = track.url or track.fallback_url or ""
@@ -2252,17 +2270,17 @@ async def _send_track(update, context, status, media, query_id, rank, candidates
                     InlineKeyboardButton(_kbt(_yt_lang, "open_yt"), url=_url)]]))
             if status:
                 await status.delete()
-            _ua.cancel()  # an upload_document loop would run forever without cancel
-            _discard_head(head)  # no file will be sent — release the head start
+            _ua.cancel()  # cancel the upload_document loop on this exit
+            _discard_head(head)  # no file will be sent: release the head start
             return True
         _ua.cancel()
         _discard_head(head)
         return False
 
-    # ── audio head start ──
+    # -- audio head start --
     # The download of the already-chosen track runs in parallel with the card
     # below; the audio send only awaits it. Without a passed-in head (candidate
-    # fallback, miss chain, pk/dl:aud buttons) it starts right here — still
+    # fallback, miss chain, pk/dl:aud buttons) it starts right here, still
     # overlapped with the card, never blocking its render.
     if head is None:
         head = _start_head(
@@ -2270,16 +2288,15 @@ async def _send_track(update, context, status, media, query_id, rank, candidates
             track.url or f"https://www.youtube.com/watch?v={track.video_id}",
             on_progress=_dl_progress_cb(status, update.effective_user.id) if status else None)
 
-    # ── early cover card ──
-    # Owner decision after live tests: a photo card with the cover as a
-    # SEPARATE message before the audio (a thumbnail in send_audio does NOT
-    # render as a visible photo; the embedded cover is only visible inside the
-    # player). Album cover from iTunes ONLY, no YouTube screenshots (prod case
-    # GTA VI). The card is rendered from a PRE-DOWNLOAD metadata resolve built
-    # off the candidate's title/channel — the user sees the track while yt-dlp
-    # is still running, and the audio follows within seconds of the download
-    # finishing. The caption/tags keep the full post-download resolve (Content
-    # ID quality); the metadata TTL cache absorbs the second resolve's
+    # -- early cover card --
+    # A photo card with the cover is sent as a separate message before the audio
+    # (a thumbnail in send_audio does not render as a visible photo; the embedded
+    # cover is only visible inside the player). Album cover from iTunes only, no
+    # YouTube screenshots. The card is rendered from a pre-download metadata
+    # resolve built off the candidate's title/channel, so the user sees the track
+    # while yt-dlp is still running and the audio follows within seconds of the
+    # download finishing. The caption/tags keep the full post-download resolve
+    # (Content ID quality); the metadata TTL cache absorbs the second resolve's
     # overlapping Last.fm/iTunes calls. No album cover = no photo.
     card = None
     meta0 = None
@@ -2313,7 +2330,7 @@ async def _send_track(update, context, status, media, query_id, rank, candidates
             meta0 = None
     _aw0 = getattr(meta0, "artwork_url", "") if meta0 else ""
     # local artwork first (meta_cache): a cached cover file beats a URL send;
-    # the file belongs to the persistent artstore (NOT deleted with art0)
+    # the file belongs to the persistent artstore (not deleted with art0)
     _aw0_l2 = None
     if meta0:
         _aw0_l2 = await mc.artwork_path(meta0.artist, meta0.album or "")
@@ -2330,8 +2347,8 @@ async def _send_track(update, context, status, media, query_id, rank, candidates
         try:
             card = await update.effective_chat.send_photo(photo=_aw0)
         except Exception as e:
-            # not fatal (the audio goes anyway), but a silent swallow hid group
-            # slow-mode rejections (03.11) — keep a trace
+            # not fatal (the audio goes anyway), but a silent swallow would hide
+            # group slow-mode rejections: keep a trace
             log.debug("cover photo (head-start url) not sent: %s", str(e)[:80])
         if not _meta0_l2:
             # a fresh resolve produced the URL: warm the L2 artstore in the
@@ -2353,14 +2370,14 @@ async def _send_track(update, context, status, media, query_id, rank, candidates
     try:
         try:
             m4a_path, thumb, info = await head.fut
-            # observability: evidence the head start works in prod logs
+            # observability: evidence that the head start works, visible in the logs
             if _head_ready:
                 log.info("audio head start: download ready before card sent (saved ~%.1fs)",
                          max(0.0, _t_card - (head.done_at or _t_card)))
             else:
                 log.info("audio head start: card waited %.1fs for download",
                          time.monotonic() - _t_card)
-            # After 100% comes convert+meta+tags (10-25s without updates) —
+            # After 100% comes convert+meta+tags (10-25s without updates):
             # switch the status so the bar doesn't look frozen
             if status:
                 try:
@@ -2376,18 +2393,12 @@ async def _send_track(update, context, status, media, query_id, rank, candidates
                 except Exception as e2:
                     log.warning("fallback also failed: %s", str(e2)[:200])
                     await _drop_card(card)  # no cover of an undeliverable track
-                    if status:
-                        await status.edit_text(await _t(update.effective_user.id, "dl_track_fail", title=pretty_title(track.title)[:60]))
-                    else:
-                        await update.effective_chat.send_message(await _t(update.effective_user.id, "dl_fail_generic"))
+                    await _dl_fail_notice(update, status, track)
                     _ua.cancel()
                     return False
             else:
                 await _drop_card(card)
-                if status:
-                    await status.edit_text(await _t(update.effective_user.id, "dl_track_fail", title=pretty_title(track.title)[:60]))
-                else:
-                    await update.effective_chat.send_message(await _t(update.effective_user.id, "dl_fail_generic"))
+                await _dl_fail_notice(update, status, track)
                 _ua.cancel()
                 return False
         meta = None
@@ -2427,8 +2438,8 @@ async def _send_track(update, context, status, media, query_id, rank, candidates
                     _bg(mc.store_artwork(meta.artist, meta.album or "",
                                          meta.artwork_url))
             art = meta.artwork_path
-            # enrich runs ffmpeg synchronously (subprocess.run up to 120s) — in a
-            # thread only, otherwise it blocks the event loop and every chat (review 2026-09-03)
+            # enrich runs ffmpeg synchronously (subprocess.run up to 120s): in a
+            # thread only, otherwise it blocks the event loop and every chat
             await asyncio.to_thread(
                 tag_enrichment.enrich,
                 m4a_path, track=meta.track, artist=meta.artist, album=meta.album,
@@ -2441,7 +2452,7 @@ async def _send_track(update, context, status, media, query_id, rank, candidates
             await _remember_session_and_ref(context, update, query_id, track,
                                             meta.artist, meta.track)
 
-        # The auto track fact was removed (💡 button under the card).
+        # No automatic track fact: it comes from the button under the card.
         # Sonar stays as a fallback: Last.fm wiki empty -> a bio fact. The L2
         # EN bio (free, survives restarts) sits between them: free before paid.
         if meta and not meta.bio:
@@ -2458,10 +2469,10 @@ async def _send_track(update, context, status, media, query_id, rank, candidates
                 _meta_title = (meta.track if meta else None) or pretty_title(track.title)
                 _meta_artist = (meta.artist if meta else None) or pretty_title(track.channel)
 
-                # The cover card normally goes out EARLY (before the download,
+                # The cover card normally goes out early (before the download,
                 # see the head-start block above). This is the fallback for a
                 # card-less track whose full post-download resolve found a
-                # cover after all — no photo twice.
+                # cover after all: no photo twice.
                 if card is None:
                     _aw_url = getattr(meta, "artwork_url", "") if meta else ""
                     _aw_l2c = (await mc.artwork_path(meta.artist, meta.album or "")
@@ -2481,7 +2492,7 @@ async def _send_track(update, context, status, media, query_id, rank, candidates
                             await update.effective_chat.send_photo(photo=_aw_url)
                         except Exception as e:
                             # not fatal (the audio goes anyway), but a silent swallow
-                            # hid group slow-mode rejections (03.11) — keep a trace
+                            # would hide group slow-mode rejections: keep a trace
                             log.debug("cover photo (url) not sent: %s", str(e)[:80])
                     elif meta and meta.artwork_path and Path(meta.artwork_path).exists():
                         try:
@@ -2491,11 +2502,11 @@ async def _send_track(update, context, status, media, query_id, rank, candidates
                         except Exception as e:
                             log.debug("cover photo (file) not sent: %s", str(e)[:80])
 
-                # Thumbnail = album cover (the owner confirmed Telegram
-                # shows it in the player). The fd is closed in finally (it leaked
-                # on a send failure); the download goes through async with (the client
-                # wasn't closed); the file is unique (a fixed /tmp/tg_thumb.jpg raced
-                # between parallel chats).
+                # Thumbnail = album cover (Telegram shows it in the player). The fd
+                # is closed in finally, otherwise it leaks on a send failure; the
+                # download goes through async with, otherwise the client is not
+                # closed; the file is unique, since a fixed /tmp/tg_thumb.jpg races
+                # between parallel chats.
                 _thumb_f = None
                 _aw_t = getattr(meta, "artwork_url", "") if meta else ""
                 _aw_p = getattr(meta, "artwork_path", "") if meta else ""
@@ -2555,7 +2566,7 @@ async def _send_track(update, context, status, media, query_id, rank, candidates
                     if _thumb_f:
                         _thumb_f.close()
             # audio traffic accounting (MB; cache hits by file_id don't count).
-            # send counter — caps "Не то"/"Похожее" chains.
+            # send counter: caps the miss/similar chains.
             try:
                 _mb = int(Path(m4a_path).stat().st_size / 1_048_576)
                 await incr_usage(update.effective_user.id, "bytes_sent", _mb)
@@ -2590,7 +2601,6 @@ async def _send_track(update, context, status, media, query_id, rank, candidates
             raise
         except Exception:
             # a send failure = a candidate failure: the caller tries the next one
-            # (it used to return True here and the fallback silently gave up — review 2026-09-03)
             log.exception("send_audio failed")
             if status:
                 await status.edit_text(await _t(update.effective_user.id, "dl_tg_reject"))
@@ -2621,7 +2631,7 @@ def _album_line(meta) -> str:
 
 def _strip_md(text):
     """Markdown (**, __, `) and footnote links [1], [11], [note 1] from
-    Last.fm/sonar — they don't render in TG and clutter the text."""
+    Last.fm/sonar: they don't render in TG and clutter the text."""
     t = re.sub(r'\*{1,2}|_{1,2}|`{1,3}', '', str(text or ''))
     t = re.sub(r'\[\d{1,2}\]|\[note \d+\]|\[citation needed\]', '', t)
     return t.strip()
@@ -2634,7 +2644,7 @@ def _genre_line(meta) -> str:
     return "🏷️ " + _esc(_strip_md(meta.genre))
 
 
-_BIO_MAX = 500  # the owner asked for longer (220 cut mid-word)
+_BIO_MAX = 500  # chars; a smaller limit cut the text mid-word
 
 def _strip_bio_disambiguation(bio: str) -> str:
     """Delegate: the stripper lives in services.name_clean (shared with
@@ -2648,7 +2658,7 @@ _BIO_GARBAGE_RE = re.compile(
 
 
 def _clean_bio(bio):
-    """Garbage bio ("Неверный тег для...") -> empty."""
+    """A garbage bio (e.g. "invalid tag for...") -> empty."""
     b = (bio or "").strip()
     if not b or len(b) < 30 or _BIO_GARBAGE_RE.match(b):
         return ""
@@ -2657,9 +2667,9 @@ def _clean_bio(bio):
 
 def _bio_line(meta) -> str:
     """An "about the track" line from meta.bio (Last.fm wiki summary, track or
-    artist). Cut at a word boundary - the caption must not bloat. Empty = no line.
-    Markdown/footnote cleanup (Freestate case: *Ultra* and [12][3] arrived raw
-    in a sonar bio — the earlier cleanup covered only the fact, not the bio)."""
+    artist). Cut at a word boundary: the caption must not bloat. Empty = no line.
+    Markdown and footnote cleanup applies to the bio too: a sonar bio can
+    arrive with raw emphasis and footnote markup."""
 
     if not meta.bio:
         return ""
@@ -2684,11 +2694,11 @@ _recent_descs: dict = {}
 
 
 def _drop_duplicate(chat_id: int | None, text: str, window: float = 20.0) -> bool:
-    """True when the SAME text from the SAME chat arrived inside the window.
+    """True when the same text from the same chat arrived inside the window.
     Telegram redelivers an update when its offset confirmation is lost on a
-    network flap (10.11: one user message started two searches, two status
-    messages with different intros, two traces). A deliberate repeat after
-    the window still works; restarts carry 'Not this:' tails and never match."""
+    network flap; without the guard one message starts two searches. A
+    deliberate repeat after the window still works; restarts carry «Не то:»
+    ("not it") tails and never match."""
     key = (chat_id or 0, hash(text))
     now = time.monotonic()
     ts = _recent_descs.get(key)
@@ -2698,12 +2708,11 @@ def _drop_duplicate(chat_id: int | None, text: str, window: float = 20.0) -> boo
         _recent_descs.clear()  # a flat window, not a leak
     _recent_descs[key] = now
     return False
-# and sonar facts repeat (24h in memory; facts are doubled by the persistent store.facts cache, 30d)
 
 # ---------- L2 persistent metadata cache (services.meta_cache) ----------
 # Cross-restart layer under the in-memory _TR_CACHE (24h) and store.facts (30d).
 # Contract: every mc.* call never raises (it logs and misses inside the module),
-# so the send paths below can await them bare. Bio/fact keys use the CLEANED
+# so the send paths below can await them bare. Bio/fact keys use the cleaned
 # artist (clean_channel_name): "Deep Purple Official" and "Deep Purple" must
 # share one entry.
 
@@ -2750,8 +2759,8 @@ async def _bio_l2_put_en(artist: str, bio: str) -> None:
 def _meta_from_cache(c: dict) -> MetaOut:
     """MetaOut from an L2 cached card dict (mc.get_track). Only the fields the
     cache wrote; the local artwork file is resolved lazily via artwork_path."""
-    # the site's shared-cache records carry the title under "track"
-    # (web/pipeline.py); without the fallback the bot reads an empty title
+    # the site's shared-cache records carry the title under "track";
+    # without the fallback the bot reads an empty title
     return MetaOut(
         artist=c.get("artist") or "",
         track=c.get("title") or c.get("track") or "",
@@ -2767,11 +2776,11 @@ def _meta_from_cache(c: dict) -> MetaOut:
 async def _sonar_fact(context, user_id: int, artist: str, track: str, year: str) -> str:
     """A fun fact about the track via sonar (web) when the Last.fm wiki is missing.
     24h memory cache keyed by (artist+track, language) over the persistent L2
-    (meta_cache, cross-restart); error/disabled = empty (card without ℹ️)."""
+    (meta_cache, cross-restart); error/disabled = empty (card without the bio line)."""
     bothub = context.bot_data.get("bothub")
     if not bothub or not bothub.sonar_enabled or not (artist and track):
         return ""
-    # channel litter off the artist BEFORE any key/prompt: "Deep Purple
+    # channel litter off the artist before any key/prompt: "Deep Purple
     # Official" and "Deep Purple" must share one fact entry
     artist = clean_channel_name(artist)
     try:
@@ -2800,7 +2809,7 @@ async def _sonar_fact(context, user_id: int, artist: str, track: str, year: str)
         if len(_TR_CACHE) > 256:
             _TR_CACHE.clear()
         _TR_CACHE[key] = (time.time(), out)
-        # persist for other chats and restarts; a sonar miss (empty) is NOT
+        # persist for other chats and restarts; a sonar miss (empty) is not
         # a fact and is never put
         await mc.put_fact(artist, track, lang, out)
         return out
@@ -2845,7 +2854,7 @@ async def _sonar_track_fact(context, user_id: int, artist: str, track: str,
         if len(_TR_CACHE) > 256:
             _TR_CACHE.clear()
         _TR_CACHE[key] = (time.time(), out)
-        # persist for other chats and restarts; a sonar miss (empty) is NOT
+        # persist for other chats and restarts; a sonar miss (empty) is not
         # a fact and is never put
         await mc.put_fact(artist, track, lang, out)
         return out
@@ -2893,9 +2902,9 @@ async def _translate_bio(context, user_id: int, bio: str, artist: str = "") -> s
 
 
 def _caption(meta, track):
-    # Telegram hard-cuts captions > 1024 chars — send_audio fails wholesale
-    # (review 2026-09-03). Hence: per-field limits at build time + a safety
-    # drop of secondary lines, and only in a pathological case a plain-text cut.
+    # Telegram hard-cuts captions > 1024 chars: send_audio fails wholesale.
+    # Hence: per-field limits at build time + a safety drop of secondary lines,
+    # and only in a pathological case a plain-text cut.
     def _cut(v, n):
         v = str(v or "").strip()
         return v if len(v) <= n else v[:n - 1].rstrip() + "…"
@@ -2912,8 +2921,8 @@ def _caption(meta, track):
         album_line = ""
         genre_line = ""
         bio_line = ""
-    # Designed with the owner: blocks separated by a blank line - title/facts/
-    # bio/"why this one" read separately; a 💬 marker on the rationale line.
+    # Blocks are separated by a blank line so that title / facts / bio read
+    # separately.
     head = [f"🎵 <b>{_esc(title)}</b>", f"🎤 {_esc(artist)}"]
     facts = [x for x in (album_line, genre_line) if x]
     blocks = [head]
@@ -2921,8 +2930,9 @@ def _caption(meta, track):
         blocks.append([_cut(x, 90) for x in facts])
     if bio_line:
         blocks.append([_cut(bio_line, _BIO_MAX)])
-    # The 💬 LLM verdict was dropped. The 💡 fact moved from the caption to
-    # a button (sonar calls are expensive, generated only on demand) — only the ℹ️ bio stays here.
+    # The caption carries no LLM verdict and no track fact: the fact is
+    # generated only on demand by its button (sonar calls are expensive), so
+    # only the bio line stays here.
     lines = []
     for b in blocks:
         if lines:
@@ -2935,7 +2945,7 @@ def _caption(meta, track):
             text = "\n".join(lines[:i])
             if len(text) <= 1024:
                 return text
-        # total pathology (enormous title+artist): plain text, tags stripped —
+        # total pathology (enormous title+artist): plain text, tags stripped:
         # broken HTML would kill the send more reliably than the length
         plain = re.sub(r"<[^>]+>", "", "\n".join(lines))
         return plain[:1023] + "…"
@@ -2944,8 +2954,8 @@ def _caption(meta, track):
 
 def _safe_name(track, ext: str = "m4a"):
     """User-facing file name: "Artist - Track.ext" with spaces (underscores
-    looked like junk in players - a prod complaint). Only characters invalid
-    for the filesystem are stripped."""
+    look like junk in players). Only characters invalid for the filesystem
+    are stripped."""
     base = _button_label(track.title, track.channel)
     base = re.sub(r'[\\/:*?"<>|]+', "", base)[:60].strip(" .") or "track"
     return f"{base}.{ext.lstrip('.') or 'm4a'}"
@@ -2964,10 +2974,10 @@ async def _start_video_download(update, context, q, media_svc, user, vid, url,
                                 title, url_state, quality) -> bool:
     """Shared starter for every video-by-link download (a picker selection
     dl:q:{q}:{vid}): daily cap + busy-guard, a queries row, a status, then
-    the download+send in the background. The sent file carries no keyboard
-    (owner 06.11: no post-delivery quality offers — the picker before the
-    download is the only quality UI). Returns True when the background task
-    was created (False = a gate rejected the request)."""
+    the download+send in the background. The sent file carries no keyboard:
+    no post-delivery quality offers, the picker before the download is the
+    only quality UI. Returns True when the background task was created
+    (False = a gate rejected the request)."""
     cfg = context.bot_data["cfg"]
     v_usage = await get_usage(user.id)
     if (v_usage.get("videos") or 0) >= cfg.video_daily_limit:
@@ -2996,7 +3006,7 @@ async def _start_video_download(update, context, q, media_svc, user, vid, url,
         _vqid = None
     try:
         # the picker text message normally edits fine; an already-edited/old
-        # message fails and is swallowed — the fresh vstat status below
+        # message fails and is swallowed: the fresh vstat status below
         # carries the text
         await q.edit_message_text(await _t(update.effective_user.id, "video_start",
                                           quality=qlabel, title=title[:50]))
@@ -3024,7 +3034,7 @@ async def _start_video_download(update, context, q, media_svc, user, vid, url,
 
             path, info = await media_svc.download_video(
                 url, quality, on_progress=_vpct if vstat else None)
-            if vstat:  # convert/merge/send have no updates — switch the stage
+            if vstat:  # convert/merge/send have no updates: switch the stage
                 try:
                     await vstat.edit_text(await _t(update.effective_user.id, "st_processing"))
                 except Exception:
@@ -3077,7 +3087,7 @@ async def _start_video_download(update, context, q, media_svc, user, vid, url,
             except Exception:
                 pass
         finally:
-            # the mp4 is deleted even when send fails (it used to live until TTL)
+            # the mp4 is deleted even when the send fails, without waiting for the TTL cleanup
             if path:
                 try:
                     await asyncio.to_thread(Path(path).unlink, True)
@@ -3090,7 +3100,7 @@ async def _start_video_download(update, context, q, media_svc, user, vid, url,
                     pass
             context.chat_data.pop("video_busy", None)
 
-    # update= — a background send error reaches the error handler with the
+    # update=: a background send error reaches the error handler with the
     # user's live context; stop() on deploy waits out a 2GB send
     context.application.create_task(_bg_video(), update=update)
     return True
@@ -3101,7 +3111,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     try:
         await q.answer()
     except Exception:
-        pass  # callback too old — ignore and keep processing
+        pass  # callback too old: ignore and keep processing
     if _denied(update, context):
         return  # foreign buttons are silently ignored: buttons on old messages say nothing about the bot
     data = (q.data or "").split(":")
@@ -3127,9 +3137,8 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             pass
         return
 
-    # Broadcast language toggle (Nov 2026 release announcement): the card is
-    # sent once by scripts/broadcast.py; the EN/RU button swaps the text in
-    # place. Self-contained - no query_id, the message is static.
+    # Broadcast language toggle: the EN/RU button swaps the text of the
+    # broadcast card in place. Self-contained: no query_id, the message is static.
     if kind == "bc":
         lang = data[1] if len(data) > 1 and data[1] in BROADCAST_TEXTS else "ru"
         other = "en" if lang == "ru" else "ru"
@@ -3143,12 +3152,12 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             pass  # message deleted or too old - nothing to rescue
         return
 
-    # The 💡 fact button on a card. A sonar call is $0.008, hence: a 30d
+    # The fact button on a card. A sonar call is $0.008, hence: a 30d
     # persistent cache (free repeats), a per-user cap, a global budget for everyone.
-    # The cache is checked BEFORE the limits (a cached fact is always free);
-    # a negative result (sonar empty) is billed too — otherwise repeated clicks
-    # on "не нашлось" (RU "nothing found") burn sonar past the caps; the id
-    # is cut with split(":", 1) - foreign ":" inside the id.
+    # The cache is checked before the limits (a cached fact is always free);
+    # a negative result (sonar empty) is billed too, otherwise repeated clicks
+    # on "nothing found" burn sonar past the caps; the id is cut with
+    # split(":", 1) because of a foreign ":" inside the id.
     if kind == "fact":
         _fpart = (q.data or "").split(":", 1)[1] if ":" in (q.data or "") else ""
         vid, _, _fcls = _fpart.partition("|")
@@ -3158,9 +3167,8 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await insert_event(user_id=update.effective_user.id, kind="fact", video_id=vid)
         if not vid:
             return
-        # A repeated press shows the fact AGAIN, in place (owner 12.11:
-        # "факт должен еще раз появиться в том же месте"). The old 1h
-        # dup-pointer ("уже чуть выше") annoyed more than a repeat.
+        # A repeated press shows the fact again, in place: no dup-pointer
+        # ("already quoted above") is sent instead.
         try:
             row = await get_cached_file(vid) or {}
         except Exception:
@@ -3170,13 +3178,13 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not (_f_artist and _f_track):
             await q.message.reply_text(await _t(update.effective_user.id, "fact_ctx_lost"))
             return
-        # channel litter off the artist BEFORE the keys: old cache rows may
+        # channel litter off the artist before the keys: old cache rows may
         # carry "Deep Purple Official" and L1/L2 must agree on "Deep Purple"
         _f_artist = clean_channel_name(_f_artist)
-        # record class from the PRESSED CARD (the button carries it): a live
-        # take and the studio original cache - and ask for - different facts
-        # under the same song title (owner case 12.11: a Reading-festival
-        # fact served on the studio "Come As You Are" card)
+        # record class from the pressed card (the button carries it): a live
+        # take and the studio original cache, and ask for, different facts
+        # under the same song title (a live-show fact must not be served on
+        # the studio card of the same song)
         _f_tkey = _f_track + (" (live)" if _fcls == "lv" else "")
         try:
             _f_lang = await get_user_lang(user.id) or "ru"
@@ -3209,7 +3217,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 chat_id=update.effective_chat.id, action="typing")
         except Exception:
             pass
-        # the call itself costs money — increment before the call, whatever the outcome
+        # the call itself costs money: increment before the call, whatever the outcome
         await incr_usage(user.id, "facts")
         fact = await _sonar_track_fact(
             context, user.id, _f_artist, _f_tkey,
@@ -3224,7 +3232,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await q.message.reply_text(f"💡 {_strip_md(fact)}")
         return
 
-    # "Уточнить" from the top-3 preview: rephrase the query (without the rejected track)
+    # Refine from the top-3 preview: rephrase the query (without the rejected track)
     if kind == "rn":
         nums = _ints(1)
         if nums is None:
@@ -3255,8 +3263,8 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             pass
         return
 
-    # "Уточнить" on a delivered track: refinement with the rejected excluded.
-    # rejected = everything rejected via "Не то" earlier + the currently shown clip.
+    # Refine on a delivered track: refinement with the rejected excluded.
+    # rejected = everything rejected by a miss earlier + the currently shown clip.
     if kind == "rf":
         nums = _ints(1, 2)
         if nums is None:
@@ -3296,18 +3304,17 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             pass
         return
 
-    # top-3 choice
-    # qvid (quality re-fetch buttons under a delivered video) is GONE — owner
-    # request 06.11: no post-delivery quality offers. Old messages still
-    # carrying qvid buttons fall through here unanswered (the generic
-    # q.answer() at the top stops the spinner).
+    # qvid (quality re-fetch buttons under a delivered video) has no handler:
+    # there are no post-delivery quality offers. Old messages still carrying
+    # qvid buttons fall through here unanswered (the generic q.answer() at
+    # the top stops the spinner).
 
     # Audio/Video download buttons for a URL
     if kind == "dl":
         # Callback formats: dl:aud:{vid} | dl:vid:{vid} | dl:q:{quality}:{vid}
-        # (quality has 4 segments — video_id sits at index 3, not 2!)
+        # (quality has 4 segments: video_id sits at index 3, not 2!)
         if len(data) == 4:
-            # dl:q:720:{vid} — quality
+            # dl:q:720:{vid}: quality
             action = f"q:{data[2]}"  # "q:720"
             vid = data[3]            # video_id
         else:
@@ -3323,47 +3330,58 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         media_svc = context.bot_data["media"]
 
         if action == "aud":
-            # Audio: the standard path, _handle_url-like logic
+            if _dl_blocked(update.effective_chat.id, vid):
+                try:
+                    await q.answer()
+                except Exception:
+                    pass
+                return
+            _dl_inflight.add((update.effective_chat.id, vid))
             try:
-                await q.edit_message_text(f"🎵 Качаю аудио: {title[:60]}…")
-            except Exception:
-                pass
-            cand = Candidate(vid, title, url_state.get("channel") or "", 0, 0)
-            cand.url = url
-            query_id = await insert_query(
-                user_id=user.id, correlation_id=uuid4().hex,
-                description=f"url: {title}", intent="direct_url",
-                signals=None, queries=[url], candidates=[cand.__dict__],
-                best_video_id=vid, best_title=title, best_score=None, confidence="high",
-                latency_ms=url_state.get("meta_ms"),
-                chat_type=update.effective_chat.type if update.effective_chat else None)
-            # State for the "Похожее" button on URL tracks: without it the sim
-            # callback hits search_cold ("Тот поиск уже остыл") — the URL path
-            # used to insert the query row but never the callback state.
-            await _save_state(context, query_id, {
-                "candidates": [cand], "confidence": "high",
-                "best_index": 0, "verdict": "", "intro": "",
-                "desc": f"url: {title}", "rejected_ids": [],
-                "intent": "direct_url", "reference": {}, "ts": time.time(),
-            })
-            context.chat_data["last_qid"] = query_id
-            await incr_usage(user.id, "urls")
-            try:
-                await _send_track(update, context, q.message, media_svc, query_id, 0,
-                                  [cand], cand, "high", "Лови трек по ссылке.", keyboard="url")
-            except _SlowModeRefused as e:
-                # the helper edits q.message when possible; reply only if it couldn't
-                if not getattr(e, "notice_shown", False):
-                    try:
-                        await q.message.reply_text(await _t(user.id, "slow_mode_group"))
-                    except Exception:
-                        pass
-            return
+                # Audio: the standard path, _handle_url-like logic
+                try:
+                    await q.edit_message_text(f"🎵 Качаю аудио: {title[:60]}…")
+                except Exception:
+                    pass
+                cand = Candidate(vid, title, url_state.get("channel") or "", 0, 0)
+                cand.url = url
+                query_id = await insert_query(
+                    user_id=user.id, correlation_id=uuid4().hex,
+                    description=f"url: {title}", intent="direct_url",
+                    signals=None, queries=[url], candidates=[cand.__dict__],
+                    best_video_id=vid, best_title=title, best_score=None, confidence="high",
+                    latency_ms=url_state.get("meta_ms"),
+                    chat_type=update.effective_chat.type if update.effective_chat else None)
+                # State for the similar button on URL tracks: without it the sim
+                # callback hits search_cold; the query row alone is not enough.
+                await _save_state(context, query_id, {
+                    "candidates": [cand], "confidence": "high",
+                    "best_index": 0, "verdict": "", "intro": "",
+                    "desc": f"url: {title}", "rejected_ids": [],
+                    "intent": "direct_url", "reference": {}, "ts": time.time(),
+                })
+                context.chat_data["last_qid"] = query_id
+                await incr_usage(user.id, "urls")
+                try:
+                    if await _send_track(update, context, q.message, media_svc, query_id, 0,
+                                         [cand], cand, "high", "Лови трек по ссылке.",
+                                         keyboard="url"):
+                        _dl_mark_done(update.effective_chat.id, vid)
+                except _SlowModeRefused as e:
+                    # the helper edits q.message when possible; reply only if it couldn't
+                    if not getattr(e, "notice_shown", False):
+                        try:
+                            await q.message.reply_text(await _t(user.id, "slow_mode_group"))
+                        except Exception:
+                            pass
+                return
+            finally:
+                _dl_inflight.discard((update.effective_chat.id, vid))
 
         if action == "vid":
-            # Video: show the quality picker (the owner's original flow — the
-            # height is ALWAYS chosen explicitly, never a silent default
-            # download). The ladder is 240-1440, two buttons per row.
+            # Video: show the quality picker (the height is always chosen
+            # explicitly, never a silent default download). The ladder is
+            # 240-1440, two buttons per row.
             try:
                 await q.edit_message_text(
                     f"🎬 {title[:200]}\nВыбери качество:",
@@ -3374,7 +3392,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
         if action.startswith("q:"):
             # a quality picked in the picker (dl:q:{q}:{vid}, also fires on old
-            # messages with the 480-1440 ladder) — the shared starter (gates +
+            # messages with the 480-1440 ladder): the shared starter (gates +
             # background send); the upload goes into create_task because the
             # PTB dispatcher is sequential and a long video send would stall
             # the update queue
@@ -3425,11 +3443,11 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         lang = data[1] if len(data) == 2 and data[1] in ("ru", "en") else None
         if lang:
             await set_user_lang(user.id, lang)
-            # Live-test F1: switch the "/" command menu too. Per-chat scope
-            # WITHOUT language_code is more specific than the startup default
-            # scope, so the chosen language wins over the client locale.
-            # Failure-tolerant on purpose: an API hiccup here must never
-            # block the edit/greeting below.
+            # Switch the "/" command menu too. Per-chat scope without
+            # language_code is more specific than the startup default scope,
+            # so the chosen language wins over the client locale. Failure
+            # tolerant on purpose: an API hiccup here must never block the
+            # edit/greeting below.
             try:
                 await context.bot.set_my_commands(
                     bot_commands(lang), scope=BotCommandScopeChat(user.id))
@@ -3439,17 +3457,14 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 await q.edit_message_text(f"✅ {('Русский' if lang == 'ru' else 'English')}")
             except Exception:
                 pass
-            # The greeting follows immediately after the language choice
-            # (prod report 2026-11-04: it never arrived before, the user had
-            # to send /start a second time)
+            # The greeting follows immediately after the language choice.
             try:
                 await _send_greeting(q.message, lang)
             except Exception:
                 log.exception("greeting after language choice failed user=%s", user.id)
         return
 
-    # preview carousel: paging cards without server-side state (index in the callback)
-    # The carousel cr: callback was removed together with the chain above
+    # top-3 choice
 
     if kind == "pk":
         nums = _ints(1, 2)
@@ -3474,7 +3489,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 ok = await _send_track(update, context, None, media, query_id, rank,
                                        cands, track, store["confidence"], store.get("verdict", ""))
             except _SlowModeRefused as e:
-                # status=None on this path — the helper never showed the text
+                # status=None on this path: the helper never showed the text
                 if not getattr(e, "notice_shown", False):
                     try:
                         await q.message.reply_text(await _t(update.effective_user.id, "slow_mode_group"))
@@ -3482,7 +3497,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                         pass
                 return
             if not ok:
-                # a download failure must not burn the choice — restore the preview
+                # a download failure must not burn the choice: restore the preview
                 text, markup = _render_preview(query_id, cands,
                                                store.get("verdict", ""), store.get("intro", ""),
                                                lang=await _lang_of(update.effective_user.id))
@@ -3495,7 +3510,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             context.chat_data[f"busy:{query_id}"] = False
         return
 
-    # "Похожее": a new search for tracks similar to the current one. reference is the canonical
+    # Similar: a new search for tracks similar to the current one. reference is the canonical
     # artist/track from Store (set in _send_track after metadata.resolve), else raw
     # title/channel. LLM#1 generates the association; the reference ban in search_candidates never
     # returns the reference itself. The button is available on every search result and on URL tracks.
@@ -3522,8 +3537,8 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         track = store.get("resolved_track") or ""
         if not artist or not track:
             if store.get("intent") == "direct_url":
-                # URL tracks: the raw YouTube title carries ad junk — split
-                # "Artist – Track (junk)" before it becomes the reference
+                # URL tracks: the raw YouTube title carries ad junk: split
+                # "Artist - Track (junk)" before it becomes the reference
                 sp_a, sp_t = _split_yt_reference(cur.title)
                 artist = artist or sp_a or cur.channel
                 track = track or sp_t or cur.title
@@ -3532,7 +3547,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 track = track or cur.title
         # Same reference within _SIM_REUSE_WINDOW and unseen candidates of the same
         # kind left in the pool -> the next one from the pool, without the pipeline
-        # (a repeated "Похожее" used to rerun a full 25-38s search).
+        # (a full search takes 25-38s).
         media = context.bot_data["media"]
         if await _try_sim_from_pool(update, context, user, status, media,
                                     query_id, store, cur, artist):
@@ -3544,7 +3559,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await _finish_search(update, context, status, out, desc, user)
         return
 
-    # "То / Не то" feedback
+    # Hit / miss feedback
     if kind == "fb" and len(data) == 4:
         action = data[1]
         nums = _ints(2, 3)
@@ -3567,23 +3582,21 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             log.info("feedback user=%s q=%s %s rank=%d %s",
                      user.id, query_id, "hit" if action == "h" else "miss", rank,
                      cur.title[:40])
-            # v1.10: feedback -> a score on the search trace (name=user_feedback, hit=1/miss=0);
+            # feedback -> a score on the search trace (name=user_feedback, hit=1/miss=0);
             # the query's correlation_id = trace_id. Old records (str(user.id)) are silently skipped.
             cid = await get_query_correlation(query_id)
             score_feedback(cid, action == "h", rank, cur.title)
 
-            # (2026-11-18) Miss valve: a "Не то" says the delivered reading of
-            # THIS search's description was wrong, so the extract-verdict cache
-            # row for it may be poisoned (a bad first reading pinned for 30
-            # days). Invalidate it here — the single point where a miss is
-            # registered (the button press), NOT in the restart path below
-            # (its desc carries the "Не то:" tail; the helper won't match such
-            # keys and returns False — fine). desc is the search's own text
-            # from the saved query state. The helper lives in
-            # services/llm_search (same tree since 18.11.2026); the import is
-            # lazy by convention. The valve must never break the miss chain:
-            # any error, a missing helper after a partial deploy included,
-            # degrades to a warning.
+            # Miss valve: a miss says the delivered reading of this search's
+            # description was wrong, so the extract-verdict cache row for it
+            # may be poisoned (a bad first reading pinned for 30 days). Invalidate
+            # it here, the single point where a miss is registered (the button
+            # press), not in the restart path below (its desc carries the miss
+            # prefix with the rejected titles; the helper never matches such
+            # keys and returns False). desc is the search's own text from the
+            # saved query state. The helper lives in services/llm_search; the
+            # import is lazy. The valve must never break the miss chain: any
+            # error, a missing helper included, degrades to a warning.
             if action != "h":
                 _mv_desc = (store.get("desc") or "") if store else ""
                 if _mv_desc:
@@ -3600,20 +3613,20 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
         if action == "h":
             await q.message.reply_text("👍 Принято.")
-            await _evict_state(context, query_id)  # track found — buttons no longer needed
+            await _evict_state(context, query_id)  # track found: buttons no longer needed
             return
 
-        # miss: accumulate the rejected video_id in the session — it lands in the exclude of a future refinement
+        # miss: accumulate the rejected video_id in the session; it lands in the exclude of a future refinement
         if store is not None and cur and cur.video_id not in store.get("rejected_ids", []):
             store.setdefault("rejected_ids", []).append(cur.video_id)
             await _save_state(context, query_id, store)  # rejected_ids survives a restart
 
         # A miss streak means the POOL is wrong (wrong reference resolved,
         # wrong neighborhood), not just the pick: a third candidate from the
-        # same pool would be the same direction (the Ry Cooder case kept
-        # offering folk tracks). After two consecutive misses re-search with
-        # the rejected titles as explicit negatives and their uploaders
-        # excluded entirely; fall back to the next candidate if it fails.
+        # same pool would be the same direction. After two consecutive misses
+        # re-search with the rejected titles as explicit negatives and their
+        # uploaders excluded entirely; fall back to the next candidate if it
+        # fails.
         streak = len(store.get("rejected_ids", [])) if store else 0
         if streak >= 2 and candidates:
             rej_titles = [c.title for c in candidates
@@ -3621,16 +3634,15 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             rej_artists = {_ref_key((c.channel or "").removesuffix(" - Topic"))
                            for c in candidates
                            if c.video_id in (store.get("rejected_ids") or [])}
-            # (2026-11-14) Target-artist protection (prod 14.11: "ввожу просто
-            # название группы — хочу только её песни"). In artist-only mode all
-            # candidates may sit on the TARGET artist's own channel ("Depeche
-            # Mode - Topic"), so 2-3 "Не то" presses would ban the very band the
-            # user asked for and the pool would flip to covers and foreign
-            # artists. Keep the target artist out of the channel ban: the target
-            # comes from the saved search state ("target"; legacy states may
-            # only carry "scope_artist"; neither -> no protection, old
-            # behavior). Comparison is _ref_key-vs-_ref_key, like the set above.
-            # Rejected foreign channels stay banned.
+            # Target-artist protection: in artist-only mode all candidates may
+            # sit on the target artist's own channel ("Artist - Topic"), so 2-3
+            # miss presses would ban the very band the user asked for and the
+            # pool would flip to covers and foreign artists. Keep the target
+            # artist out of the channel ban: the target comes from the saved
+            # search state ("target"; legacy states may only carry
+            # "scope_artist"; neither -> no protection). Comparison is
+            # _ref_key-vs-_ref_key, like the set above. Rejected foreign
+            # channels stay banned.
             _tgt_artist = (((store.get("target") or {}).get("artist"))
                            or (store.get("scope_artist") or ""))
             _tgt_key = _ref_key(_tgt_artist) if _tgt_artist else ""
@@ -3653,22 +3665,20 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             if out is not None and out.candidates:
                 await _finish_search(update, context, status, out, desc2, user)
                 return
-            # search failed -> old behavior below (next candidate from the pool)
+            # search failed -> fall through to the next candidate from the pool
 
-        # miss -> the next candidate (limit: best + 3 more, DoS protection via "Не то").
-        # The next candidate must not be the SAME SONG under another upload: the live
-        # «Come Clean x4» case served Hilary Duff rank+1 after a miss on rank0.
-        # (candidates can be None when the state was evicted — guard first.)
+        # miss -> the next candidate (limit: best + 3 more, DoS protection against
+        # endless miss chains). The next candidate must not be the same song under
+        # another upload. (candidates can be None when the state was evicted: guard first.)
         if not candidates:
             await q.message.reply_text(await _t(update.effective_user.id, "variants_over"))
             await _evict_state(context, query_id)
             return
-        # Same-RECORD identity, not exact key equality (live 06.11, Iron Man 2
-        # case: a rejected «AC/DC - Shoot To Thrill (Iron Man 2 Version)» was
-        # followed by «AC/DC - Shoot to Thrill - Iron Man 2 Version» — the
-        # version tag without brackets cleans to a DIFFERENT exact key, so the
-        # guard missed the same song under another upload). _same_record also
-        # matches >= 2-token subsets, like the search-level title exclusion.
+        # Same-RECORD identity, not exact key equality (see _next_fresh_index):
+        # a version tag without brackets cleans to a DIFFERENT exact key, and
+        # key equality would miss the same song under another upload.
+        # _same_record also matches >= 2-token subsets, like the search-level
+        # title exclusion.
         _nxt_idx = _next_fresh_index(candidates, rank,
                                      store.get("rejected_ids") or [])
         if _nxt_idx >= len(candidates):
@@ -3706,7 +3716,7 @@ async def _stats_funnel(user_id: int) -> str:
 
 
 async def handle_stats(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """/stats (owner): today for yourself + globally — live analytics
+    """/stats (owner): today for yourself + globally, live analytics
     without trips to Langfuse."""
     if _denied(update, context):
         return
@@ -3732,7 +3742,7 @@ async def handle_stats(update: Update, context: ContextTypes.DEFAULT_TYPE):
         parse_mode=_PM.HTML)
 
 
-# ════ /donate with Stars (Telegram invoice, XTR) ════
+# ===== /donate with Stars (Telegram invoice, XTR) =====
 
 _DONATE_STARS = (50, 100, 300)
 

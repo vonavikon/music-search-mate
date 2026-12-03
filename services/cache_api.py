@@ -1,6 +1,6 @@
 """msm-cache: HTTP read/write facade over the SHARED bot metadata cache.
 
-Architecture (2026-11-14): the bot keeps writing data/meta-cache.db
+Architecture: the bot keeps writing data/meta-cache.db
 directly through its services/meta_cache.py singleton; msm-cache opens
 THE SAME file as a SECOND process so the website reads and writes the
 same entities. The services.meta_cache
@@ -584,7 +584,7 @@ def create_app(token: str | None = None, db_path: str | Path | None = None,
                ttl_days: float | None = None) -> FastAPI:
     """Build the msm-cache app. Fails fast (RuntimeError) on an empty
     token: an unauthenticated cache open to the loopback of a shared
-    host is worse than a refused start (2026-11-14)."""
+    host is worse than a refused start."""
     tok = os.getenv("MSM_CACHE_TOKEN", "") if token is None else str(token)
     if not tok.strip():
         raise RuntimeError(
@@ -745,7 +745,7 @@ def create_app(token: str | None = None, db_path: str | Path | None = None,
     @app.get("/healthz")
     async def healthz() -> dict:
         """The only endpoint WITHOUT auth: the compose healthcheck curls
-        it (2026-11-14); 503 when the shared DB is unreachable."""
+        it; 503 when the shared DB is unreachable."""
         try:
             await store.health()
         except Exception:
@@ -780,7 +780,7 @@ if __name__ == "__main__":
     log.info("msm-cache starting: host=%s port=%d db=%s art=%s",
              host, port, application.state.store.db_path,
              application.state.store.art_dir)
-    # (2026-11-17) access_log off: uvicorn prints full request URLs
+    # access_log off: uvicorn prints full request URLs
     # (artist=/track= keys) - the service's own op=/outcome= counters are
     # the sanctioned log surface, query-derived data stays out of logs
     uvicorn.run(application, host=host, port=port, log_level="info",

@@ -1,13 +1,13 @@
-"""Contract tests for the pipeline refactor (services/pipelines/).
+"""Contract tests for the pipelines package (services/pipelines/).
 
-Stage 0 contract under test:
+Contract under test:
   - services/pipelines exposes PipelineContext (dataclass), SearchPipeline
     (ABC: name + async run(ctx) -> SearchOut | None) and route(intent).
-  - Stage 1: route() normalizes the raw intent (strip/lower/variant map) and
-    maps intent="this_track" (and its spellings) to ThisTrackPipeline.
-  - Stage 2a: intent="similar" (and its spellings) maps to SimilarPipeline;
-    from_source, None and unknown strings still go to ONE shared
-    LegacyPipeline instance with name "legacy".
+  - route() normalizes the raw intent (strip/lower/variant map) and maps
+    intent="this_track" (and its spellings) to ThisTrackPipeline.
+  - intent="similar" (and its spellings) maps to SimilarPipeline,
+    from_source to FromSourcePipeline; None and unknown strings go to
+    ONE shared LegacyPipeline instance with name "legacy".
   - search_candidates keeps its head (LLM#1 extract, block check,
     clarify-early, LLM#1-failure raw fallback) and delegates the rest to
     route(intent).run(ctx).
@@ -16,7 +16,7 @@ Mocking follows tests/test_llm_search.py: BothubClient.chat_json patched on
 the bothub_client fixture (returns ALREADY parsed dicts), search_metadata
 patched in services.llm_search, no network. route() is replaced with a
 recording stub so the orchestrator wiring is observable without running the
-real legacy tail.
+real pipeline tail.
 """
 import dataclasses
 
@@ -38,7 +38,7 @@ pytestmark = pytest.mark.usefixtures("no_ytdlp_network")
 # ════ helpers ════
 
 def _extract_json(intent="similar", reference=None, target=None, queries=None):
-    """LLM#1 extract — a fake JSON response (an already parsed dict).
+    """LLM#1 extract - a fake JSON response (an already parsed dict).
     Mirrors the helper in test_llm_search.py so canned extracts stay
     interchangeable between the two files."""
     return {
@@ -146,10 +146,10 @@ class _TraceSpy:
 # ════ 1. registry contract ════
 
 def test_route_returns_shared_legacy_pipeline_for_all_intents():
-    """Stage 1: intent="this_track" routes to ThisTrackPipeline; Stage 2a:
-    intent="similar" -> SimilarPipeline; Stage 3: from_source ->
-    FromSourcePipeline and surprise -> SurprisePipeline (variants included);
-    None and unknown intents still route to the SAME shared LegacyPipeline."""
+    """intent="this_track" routes to ThisTrackPipeline;
+    intent="similar" -> SimilarPipeline; from_source -> FromSourcePipeline
+    and surprise -> SurprisePipeline (variants included); None and unknown
+    intents still route to the SAME shared LegacyPipeline."""
     from services.pipelines.from_source import FromSourcePipeline
     from services.pipelines.surprise import SurprisePipeline
 
@@ -294,14 +294,14 @@ async def test_llm1_failure_raw_fallback_skips_pipeline(bothub_client, monkeypat
 # ════ 4. SearchOut contract freeze ════
 
 def test_searchout_field_set_frozen():
-    """The SearchOut dataclass field set is frozen for later stages: any field
+    """The SearchOut dataclass field set is frozen: any field
     added/removed/renamed breaks this list and must be a deliberate decision.
-    (List read from services/llm_search.py at the time of writing.)"""
+    (List as declared in services/llm_search.py.)"""
     frozen = sorted([
         "intent", "signals", "queries", "assoc", "candidates", "best_index",
         "confidence", "intro", "verdict", "need_clarify", "clarify_question",
         "reference", "target", "scope_artist", "block", "degraded", "trace",
-    ])  # scope_artist added 2026-11-14 (artist-only mode, incident 14.11)
+    ])  # scope_artist: the scope artist of an artist-only search
     assert sorted(f.name for f in dataclasses.fields(SearchOut)) == frozen
 
 

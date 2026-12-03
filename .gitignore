@@ -33,7 +33,7 @@ tmp/
 *.env
 !web.env.example
 
-# SQLite-сопровождение и логи рантайма вне logs/
+# SQLite side files and runtime logs outside logs/
 *.db-wal
 *.db-shm
 *.sqlite

@@ -50,7 +50,7 @@ CASES = [
     {
         "id": "beer", "category": "ambiguous",
         "desc": "что за песня была в рекламе пива, пиво еще такое зеленое, песня мелодичная",
-        "assert": "no_crash",  # the model guesses, but the pipeline must not crash — this is smoke, not quality
+        "assert": "no_crash",  # the model guesses, but the pipeline must not crash - this is smoke, not quality
     },
     {
         "id": "carlsberg", "category": "from_source",
@@ -71,7 +71,7 @@ CASES = [
         ],
         "assert": "context_used", "reference": "AC/DC",
     },
-    # --- production cases (from Aug 8-10 logs) ---
+    # --- production cases (from logs) ---
     {
         "id": "depeche_ban", "category": "reference_ban_edge",
         "desc": "дай мне что нибудь необычное из depeche mode",
@@ -191,7 +191,7 @@ async def evaluate(case, out, bothub, use_judge):
         return ok, "version ok" if ok else "bad version", best_title
 
     if a == "no_crash":
-        # the pipeline completed without errors — the main criterion for vague cases
+        # the pipeline completed without errors - the main criterion for vague cases
         return True, f"pipeline ok ({out.intent})", best_title
 
     return None, "unknown-assert", best_title

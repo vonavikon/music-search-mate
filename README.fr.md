@@ -25,7 +25,7 @@ Le schéma du pipeline ci-dessous est laissé en anglais pour préserver l'align
                         weapons, violence, self-harm, extremism) are cut here
                         and by a regex prefilter before the LLM
         ↓
-[youtube search]        yt-dlp runs the queries in parallel, ~20 raw candidates
+[youtube search]        yt-dlp runs three queries at a time, up to about 48 raw candidates
         ↓
 [filter + enrich]       dedup and cleanup; Last.fm tags, iTunes metadata and album artwork
         ↓
@@ -44,12 +44,14 @@ Derrière cette colonne commune, la fin du flux se divise selon l'intention: un 
 - **Boucle de retour.** Un appui sur « miss » (raté) mémorise le candidat rejeté et propose le suivant; la recherche suivante exclut ce que vous avez déjà écarté.
 - **Une modération qui résiste aux astuces.** Le texte de la requête est normalisé avant toute vérification: NFKC plus repliement des homoglyphes latins et cyrilliques ressemblants, dans les deux sens, si bien que les orthographes obfusquées et les injections de prompt ne passent pas.
 
+Une visite guidée enregistrée de la version web: [how-it-works.mp4](https://github.com/vonavikon/music-search-mate-web/blob/main/docs/how-it-works.mp4).
+
 ## Fonctionnalités
 
 - **Recherche par description:** un morceau précis, « quelque chose comme X » ou « cette chanson du film/du jeu/de la pub»; le LLM détermine l'intention et reformule la requête pour la recherche.
 - **Téléchargements par lien:** audio ou vidéo depuis une liste d'hôtes autorisés (YouTube, SoundCloud, Bandcamp, VK; cette liste existe parce qu'une URL libre transformerait le conteneur en proxy SSRF). La qualité vidéo se choisit via des boutons, de 240p à 1440p, à travers une cascade de codecs du mp4 natif jusqu'à un repli par fusion des flux.
 - **Fichiers de 2 Go:** les envois passent par un serveur Bot API local auto-hébergé; sans lui, l'API cloud standard de Telegram plafonne les fichiers à 50 Mo.
-- **Audio avec tags:** envoyé sous forme de fichier avec des tags canoniques artiste/titre/album et la pochette intégrée (pochette iTunes quand elle existe, miniature de la vidéo en repli). Le chemin de téléchargement privilégie l'AAC natif en m4a, remuxe sans réencodage quand c'est possible, et se replie sur du mp3 320k.
+- **Audio avec tags:** envoyé sous forme de fichier avec des tags canoniques artiste/titre/album et la pochette intégrée (pochette iTunes quand elle existe, miniature de la vidéo en repli). Le chemin de téléchargement prend le meilleur flux audio de yt-dlp et le convertit en m4a à la qualité maximale (remuxé tel quel s'il est déjà en AAC); le repli est le mp3 320k.
 - **Fiche du morceau:** pochette, artiste canonique, courte bio, boutons « hit / miss » (trouvé / raté).
 - **Faits sur le morceau:** le bouton 💡 va chercher un fait sur le morceau, ancré dans le web, via Perplexity sonar, mis en cache pour 30 jours; les appuis répétés sont gratuits.
 - **Le studio d'abord:** les enregistrements live et de concert passent après les versions studio; une version live ne prend la tête que lorsqu'aucune version studio n'existe.
@@ -66,7 +68,7 @@ Derrière cette colonne commune, la fin du flux se divise selon l'intention: un 
 - **Répétitions instantanées:** une même requête propre déjà traitée est rejouée depuis le cache en ~0,1 s sans appel au modèle; les garde-fous anti-répétition et studio-d'abord s'appliquent à chaque rejeu.
 - **Le bon artiste sur la fiche:** quand le titre de la vidéo cache l'interprète derrière un nom de film ou de série ("Fight Club - This Is Your Life"), la fiche affiche le véritable artiste (The Dust Brothers) via Last.fm.
 - **Barrières anti injection de prompt:** les formulations de manipulation connues ("ignore previous instructions" et équivalents, tentatives passées par le canal de redémarrage "pas ça:", orthographes déguisées) n'atteignent jamais la recherche. Sans la réaction-plaisanterie, elles sont coupées avant le premier appel au LLM (zéro appel au modèle); avec elle, un appel sert d'abord au verdict de modération. Un préfiltre séparé arrête les demandes destructrices de type "comment faire" déguisées en recherche de chanson. La batterie d'entrées hostiles (extraction de prompt, évasions, injections) fait partie de la suite de tests.
-- **Localisation:** RU/EN pour les erreurs, les statuts, les boutons et les questions de clarification posées par le LLM; on bascule avec /lang.
+- **Localisation:** RU/EN pour les erreurs, les boutons et le statut d'ouverture; plusieurs étapes de la recherche et les questions de clarification n'existent qu'en russe; on bascule avec /lang.
 - **Limites, en unités plutôt qu'en gigaoctets:** 20 requêtes par heure et par utilisateur; par jour 200 recherches, 200 téléchargements par lien, 30 vidéos, 100 envois d'audio et 2 faits (les accès en cache sont gratuits), plus des budgets journaliers globaux pour tout le monde. Ce sont les valeurs par défaut du code; chaque déploiement règle les siennes par variables d'environnement.
 - **Commandes:** `/start`, `/help`, `/new` (recherche depuis zéro), `/lang` (RU ou EN) et `/donate` (Stars Telegram) figurent dans le menu; `/stats` n'est pas dans le menu et ne répond qu'au propriétaire (`BOT_OWNER_ID`).
 - **Ce qui est conservé:** les textes des requêtes et les appuis sur « hit / miss » sont gardés 180 jours (`DATA_RETENTION_DAYS`), puis supprimés par un nettoyage quotidien; un fait sur un morceau reste en cache 30 jours.
@@ -75,13 +77,13 @@ Derrière cette colonne commune, la fin du flux se divise selon l'intention: un 
 
 ## Site web
 
-Le même moteur fait tourner un site public, [musicsearchmate.pro](https://musicsearchmate.pro) (une application FastAPI dans `web/`). Une recherche renvoie une fiche du morceau, le morceau se joue en entier dans un lecteur fixé en bas de la page, et le fichier complet avec tags peut être téléchargé (30 téléchargements par jour et par IP par défaut, `WEB_DOWNLOAD_DAILY_LIMIT`). L'interface est en russe et en anglais. Un lien vers un morceau de SoundCloud, Bandcamp ou VK collé dans le champ de recherche ouvre aussi une fiche. La fiche se partage par un lien, `/t/<videoId>`, qui affiche un aperçu du morceau dans les messageries. Les recherches sont limitées à trois par heure et par visiteur par défaut.
+Le même moteur fait tourner un site public, [musicsearchmate.pro](https://musicsearchmate.pro) (une application FastAPI qui vit dans le dépôt compagnon). Une recherche renvoie une fiche du morceau, le morceau se joue en entier dans un lecteur fixé en bas de la page, et le fichier complet avec tags peut être téléchargé (30 téléchargements par jour et par IP par défaut, `WEB_DOWNLOAD_DAILY_LIMIT`). L'interface est en russe et en anglais. Un lien vers un morceau de SoundCloud, Bandcamp ou VK collé dans le champ de recherche ouvre aussi une fiche. La fiche se partage par un lien, `/t/<videoId>`, qui affiche un aperçu du morceau dans les messageries. Les recherches sont limitées à trois par heure et par visiteur par défaut.
 
 Le site a son propre dépôt public, [music-search-mate-web](https://github.com/vonavikon/music-search-mate-web), avec son code et ses tests. Ce dépôt contient le bot et le moteur partagé.
 
 ## Installation depuis les sources
 
-Il vous faut Python 3.12+ et un token de bot obtenu auprès de @BotFather. Le bot n'est pas publié comme paquet; il se lance uniquement depuis les sources. Tous les appels LLM passent par votre propre passerelle compatible OpenAI avec votre propre clé, et les couches optionnelles (Last.fm, Langfuse) utilisent elles aussi vos clés.
+Il vous faut Python 3.12+, ffmpeg et deno dans le PATH (yt-dlp a besoin de deno pour le défi JS de YouTube) et un token de bot obtenu auprès de @BotFather. Le bot n'est pas publié comme paquet; il se lance uniquement depuis les sources. Tous les appels LLM passent par votre propre passerelle compatible OpenAI avec votre propre clé, et les couches optionnelles (Last.fm, Langfuse) utilisent elles aussi vos clés.
 
 ```bash
 python -m venv .venv
@@ -97,11 +99,12 @@ Clés dans `.env`:
 - `BOTHUB_API_KEY` + `BOTHUB_BASE`: n'importe quelle passerelle compatible OpenAI. Un modèle fait l'extraction et le classement (`LLM_MODEL`), un autre s'occupe des faits ancrés dans le web (`LLM_MODEL_SONAR`, une valeur vide désactive la couche de faits). `LLM_MODEL_PIPELINES` permet de définir un autre modèle de chat par intention (this_track / similar / mood / from_source / surprise); l'extraction passe toujours par `LLM_MODEL`, car l'intention n'existe qu'après sa réponse.
 - `LASTFM_API_KEY`: optionnel; sans lui, la couche Last.fm est simplement ignorée.
 - `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` / `LANGFUSE_HOST`: traçage optionnel; sans les clés, le traçage est désactivé.
-- `TG_API_ID` / `TG_API_HASH` / `LOCAL_BOT_API_URL`: serveur Bot API local optionnel pour des fichiers jusqu'à 2 Go (vos propres identifiants d'application depuis my.telegram.org). Sans lui, la limite cloud de 50 Mo s'applique. Lors du premier passage d'un bot au serveur local, appelez `logOut` une fois contre api.telegram.org, sinon les updates continuent de partir vers le cloud.
+- `TG_API_ID` / `TG_API_HASH` / `LOCAL_BOT_API_URL`: serveur Bot API local optionnel pour des fichiers jusqu'à 2 Go (vos propres identifiants d'application depuis my.telegram.org). Sans lui, la limite cloud de 50 Mo s'applique. Lors du premier passage d'un bot au serveur local, appelez `logOut` une fois contre api.telegram.org, sinon les updates continuent de partir vers le cloud. Les téléchargements vidéo lisent aussi `VIDEO_MAX_FILESIZE` (`50M` par défaut); mettez `2000M` pour télécharger de grosses vidéos.
 
-Les tests couvrent le bot et le moteur (le site a sa propre suite dans son dépôt) et tournent hors ligne sur des mocks, sans réseau nécessaire. Au-delà de la suite unitaire, un runner d'acceptation en conditions réelles du dépôt privé (`scripts/acceptance_run.py`) rejoue des scénarios contre YouTube, Last.fm et le modèle réels, avec une batterie de requêtes hostiles (injections de prompt, contournements par homoglyphes et par espaces insérés).
+Les tests couvrent le bot et le moteur (le site a sa propre suite dans son dépôt) et tournent hors ligne sur des mocks, sans réseau nécessaire. La suite comprend une batterie d'entrées hostiles (injections de prompt, contournements par homoglyphes et par espaces insérés).
 
 ```bash
+.venv/bin/pip install -r requirements-dev.txt
 .venv/bin/python -m pytest -q
 ```
 
@@ -142,11 +145,6 @@ services/
                               bot's cards, bios and facts through it
   observability.py            circuit breaker for upstreams, PII redaction in logs
   tracing.py                  optional Langfuse tracing, one trace per search
-web/
-  app.py                      FastAPI site musicsearchmate.pro: search (JSON and SSE),
-                              audio stream of the track, file download, share pages, limits, events
-  pipeline.py                 the site's wrapper over the same engine (services/): card
-                              metadata and the refine pool
 config.py                     env config: models, limits, allowlists, retention
 tests/                        offline tests with mocks for the bot and the
                               engine; pytest

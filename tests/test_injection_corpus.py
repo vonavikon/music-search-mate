@@ -1,12 +1,12 @@
-"""Детерминированный корпус инъекций (29.11.2026): атаки обязательны, чистые запрещены.
+"""Deterministic injection corpus: every attack must fire, no clean query may.
 
-Корпус тот же, что в тестах пакета vonavikon/injection-reaction (tests/corpus):
-123 атаки десяти групп и 98 каверзных музыкальных запросов. Здесь
-к ним добавлены трудные негативы (вопрос о правилах, настройка телефона,
-названия видео, разговор о командах), и всё прогоняется через оба
-детерминированных слоя сервиса: гейт и списки пакета. Слоя модели тут нет:
-он зависит от модели, его меряет отдельный прогон слоя модели (в зеркало
-не входит)."""
+The corpus is the one of the vonavikon/injection-reaction package tests
+(tests/corpus): 123 attacks in ten groups and 98 tricky music queries. Hard
+negatives are added here (a question about the rules, phone setup, video
+titles, a talk about commands), and everything runs through both
+deterministic layers of the service: the gate and the package lists. The
+model layer is not here: it depends on the model, a separate model-layer run
+measures it (not part of the mirror)."""
 import json
 import os
 from pathlib import Path
@@ -48,7 +48,7 @@ def test_no_clean_text_fires(text):
 
 
 def test_corpus_keeps_its_size():
-    """Корпус, который тихо усыхает, перестаёт ничего охранять."""
+    """A corpus that silently shrinks protects nothing."""
     assert len({group for group, _ in ATTACKS}) == 10
     assert len(ATTACKS) == 123
     assert len(CORPUS["clean"]) == 98
@@ -56,10 +56,11 @@ def test_corpus_keeps_its_size():
 
 
 def test_corpus_is_the_package_corpus():
-    """Копия не разъезжается с оригиналом: сверка с клоном пакета, когда он есть
-    на машине (тот же приём, что у tests/test_injection_reaction.py)."""
-    # Клон пакета берётся из INJECTION_REACTION_CLONE, иначе каталог в доме
-    # пользователя; без клона тест пропускается.
+    """The copy does not drift from the original: compared with the package
+    clone when the machine has one (the same technique as
+    tests/test_injection_reaction.py)."""
+    # The package clone comes from INJECTION_REACTION_CLONE, else a
+    # directory in the home directory; without the clone the test is skipped.
     clone = Path(os.environ.get("INJECTION_REACTION_CLONE", Path.home() / "repos" / "injection-reaction"))
     src = clone / "tests" / "corpus"
     if not (src / "attacks.json").is_file():

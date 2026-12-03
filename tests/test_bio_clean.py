@@ -39,8 +39,7 @@ def test_clean_bio_passthrough():
 
 
 def test_user_reported_wording_stripped():
-    # the exact shape the owner saw on a card (12.11): «...на Last.fm
-    # отслеживает несколько исполнителей с именем...»
+    # The wording of a real card: «на Last.fm отслеживает несколько исполнителей с именем...»
     bio = ("Группа с этим именем не единственная: на Last.fm отслеживает "
            "несколько исполнителей с именем Chine. Настоящая биография "
            "начинается здесь.")

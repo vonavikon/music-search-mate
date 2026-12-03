@@ -131,7 +131,7 @@ MAX_SHOWN = 50  # cap so the cache doesn't grow unbounded in a long session
 async def init_db() -> None:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     async with aiosqlite.connect(DB_PATH) as db:
-        # WAL: the journal lives in a separate file — readers don't block the writer,
+        # WAL: the journal lives in a separate file - readers don't block the writer,
         # writes are batched. synchronous=NORMAL is safe with WAL (at most the last
         # commit is lost on power loss, not DB integrity). For a single-process bot
         # this removes "database is locked" stalls on concurrent read/write from different callbacks.
@@ -147,7 +147,7 @@ async def _migrate(db: aiosqlite.Connection) -> None:
 
     CREATE TABLE IF NOT EXISTS doesn't touch already-created tables, so newer
     columns (match_score/auto_download/ambiguous; shown_ids) are added separately
-    on old DBs. A fresh DB gets them from SCHEMA — a no-op here."""
+    on old DBs. A fresh DB gets them from SCHEMA - a no-op here."""
     async def _add_col(table: str, col: str, decl: str) -> None:
         cur = await db.execute(f"PRAGMA table_info({table})")
         names = {row[1] for row in await cur.fetchall()}
@@ -158,11 +158,9 @@ async def _migrate(db: aiosqlite.Connection) -> None:
     await _add_col("queries", "auto_download", "INTEGER")
     await _add_col("queries", "ambiguous", "INTEGER")
     await _add_col("sessions", "shown_ids", "TEXT")
-    # file_cache.artwork_url: the column was once added by hand in prod only,
-    # SCHEMA/migration/read-write lagged behind (cache hits without artwork).
     await _add_col("file_cache", "artwork_url", "TEXT")
     # Fact (the 💡 button) and video counters (per-item gates).
-    # DEFAULT 0 is mandatory — without it ALTER yields NULL in existing rows,
+    # DEFAULT 0 is mandatory - without it ALTER yields NULL in existing rows,
     # incr NULL+1=NULL (the counter never grows), .get("facts",0) returns None.
     await _add_col("usage", "facts", "INTEGER DEFAULT 0")
     await _add_col("usage", "videos", "INTEGER DEFAULT 0")
@@ -171,7 +169,7 @@ async def _migrate(db: aiosqlite.Connection) -> None:
     # limit/error/ssrf) + latency; historical rows = ok (found and logged)
     await _add_col("queries", "outcome", "TEXT")
     await _add_col("queries", "latency_ms", "INTEGER")
-    # Analytics 2.0: where the query came from (private/group/supergroup) and
+    # Where the query came from (private/group/supergroup) and
     # which LLM ran it (model comparison on live traffic)
     await _add_col("queries", "chat_type", "TEXT")
     await _add_col("queries", "llm_model", "TEXT")
@@ -364,10 +362,9 @@ async def get_usage(user_id: int, day: str | None = None) -> dict:
 
 async def incr_usage(user_id: int, field: str, amount: int = 1) -> None:
     """Increment a usage counter (searches/urls/facts/videos/bytes_sent) with an UPSERT.
-    The INSERT writes ALL counters (zeros explicit): facts/videos were added on prod
-    via ALTER without DEFAULT, and a new-day row with a single field left NULLs in the
-    rest (NULL+1=NULL, caps silently never fired). COALESCE in UPDATE additionally
-    heals pre-existing NULL rows between restarts."""
+    The INSERT writes ALL counters (zeros explicit): a new-day row with a single
+    field leaves NULLs in the rest (NULL+1=NULL, caps silently never fire).
+    COALESCE in UPDATE additionally heals pre-existing NULL rows between restarts."""
     assert field in ("searches", "urls", "facts", "videos", "sends", "bytes_sent")
     day = _utc_today()
     vals = {"searches": 0, "urls": 0, "facts": 0, "videos": 0,
@@ -403,7 +400,7 @@ async def get_global_usage(day: str | None = None) -> dict:
 
 # ══════ Sonar fact cache ══════
 # A track fact doesn't change: the TTL is long, repeat requests (by the same or
-# other users) are free. One sonar call = $0.008 — the cache is the main cost lever.
+# other users) are free.
 
 FACT_TTL = 30 * 24 * 3600  # 30 days
 
@@ -437,8 +434,8 @@ async def save_fact(artist: str, track: str, lang: str, fact: str) -> None:
 async def delete_fact(artist: str, track: str, lang: str) -> bool:
     """DELETE exactly one fact row; True if a row was deleted, False if there
     was none. Key normalization = same as on read/write (case/whitespace).
-    Errors are swallowed with a warning (cache doctrine) — an eviction must
-    never raise into the caller. (2026-11-18)"""
+    Errors are swallowed with a warning (cache doctrine) - an eviction must
+    never raise into the caller."""
     key = (artist.strip().lower(), track.strip().lower(), lang)
     try:
         async with aiosqlite.connect(DB_PATH) as db:
@@ -479,7 +476,7 @@ async def should_show_survey(user_id: int) -> bool:
 
 async def save_survey_shown(user_id: int, trigger_kind: str, feature: str,
                             usage_24h: int) -> None:
-    """Record a survey shown (no response — it arrives separately via button/text)."""
+    """Record a survey shown (no response - it arrives separately via button/text)."""
     async with aiosqlite.connect(DB_PATH) as db:
         await db.execute(
             "INSERT INTO wtp_survey (created_at, user_id, trigger_kind, feature, usage_24h) "
@@ -502,7 +499,7 @@ async def save_survey_response(user_id: int, response_kind: str,
 
 
 async def get_query_correlation(query_id: int) -> str | None:
-    """The query's correlation_id = the Langfuse trace_id (v1.10). None for old/foreign ids."""
+    """The query's correlation_id = the Langfuse trace_id. None for old/foreign ids."""
     async with aiosqlite.connect(DB_PATH) as db:
         async with db.execute(
             "SELECT correlation_id FROM queries WHERE id=?", (query_id,),
@@ -572,12 +569,12 @@ def _artist_from_candidates_json(candidates_json: str | None,
                                  video_id: str | None,
                                  shown_rank: int | None) -> str:
     """Artist for a "hit" whose stored title has no "Artist - Track" split
-    (live 2026-11-05: "King of Dreams"): the channel of the linked query's
+    ("King of Dreams"): the channel of the linked query's
     delivered candidate from queries.candidates_json, minus the " - Topic"
-    suffix. The candidate is the one the feedback points at — the video_id
+    suffix. The candidate is the one the feedback points at: the video_id
     match first, the shown_rank index into the stored array as the fallback.
     '' when the blob is missing/corrupt or neither pointer resolves (the row
-    is then simply skipped, same as before the fallback existed)."""
+    is then skipped)."""
     if not candidates_json:
         return ""
     try:
@@ -600,11 +597,9 @@ async def get_user_hit_artists(user_id: int, limit: int = 20) -> list[str]:
     titles, deduped preserving order, capped at `limit`. The personal taste
     zone the surprise pipeline grows its neighbor pool from.
 
-    Robust parsing (live 2026-11-05, the stale-hits finding): a hit title
-    without the "Artist - Track" shape ("King of Dreams") used to silently
-    drop the artist, so the pool was built from OLD hits only. Such a row now
-    falls back to the LINKED query's delivered candidate channel
-    (queries.candidates_json via the feedback join, minus " - Topic") — one
+    Parsing: a hit title without the "Artist - Track" shape ("King of
+    Dreams") falls back to the LINKED query's delivered candidate channel
+    (queries.candidates_json via the feedback join, minus " - Topic"): one
     SQL join, one json parse per unparsable row."""
     async with aiosqlite.connect(DB_PATH) as db:
         async with db.execute(
@@ -630,7 +625,7 @@ async def get_user_hit_artists(user_id: int, limit: int = 20) -> list[str]:
 async def get_recent_best_titles(user_id: int, limit: int = 20) -> list[str]:
     """The user's most recently delivered track titles: queries.best_title,
     newest first (id DESC), NULL/empty titles skipped. The surprise pipeline
-    excludes these from discovery (live 2026-11-05 F5): a pool re-served by
+    excludes these from discovery: a pool re-served by
     the search layer must not re-deliver a track the user just got."""
     async with aiosqlite.connect(DB_PATH) as db:
         async with db.execute(
@@ -654,7 +649,7 @@ async def upsert_session(
     """Remember the user's current track + accumulate its video_id into the shown cache.
 
     One row per user, overwritten on every track delivery. shown_ids accumulates
-    the video_id of every delivered track of the session — refinement excludes them,
+    the video_id of every delivered track of the session - refinement excludes them,
     so "another option" never returns what was already shown. Survives a process
     restart (unlike chat_data)."""
     async with aiosqlite.connect(DB_PATH) as db:
@@ -703,7 +698,7 @@ async def get_session(user_id: int, ttl: int = SESSION_TTL) -> dict | None:
 # ---------- persistent callback state + tg_file_id cache ----------
 
 async def save_query_state(query_id: int, state_json: str) -> None:
-    """Callback-button state (candidates + verdict/intro/desc/rejected_ids) — into the DB.
+    """Callback-button state (candidates + verdict/intro/desc/rejected_ids) - into the DB.
 
     chat_data currently keeps it in memory, so after a process restart the
     hit/miss/refine/similar/pick callback falls into "session expired". Mirror it
@@ -731,7 +726,7 @@ async def load_query_state(query_id: int) -> str | None:
 
 
 async def delete_query_state(query_id: int) -> None:
-    """Evict the state (track found / options exhausted) — the buttons are no longer needed."""
+    """Evict the state (track found / options exhausted) - the buttons are no longer needed."""
     async with aiosqlite.connect(DB_PATH) as db:
         await db.execute("DELETE FROM query_state WHERE query_id=?", (query_id,))
         await db.commit()
@@ -752,7 +747,7 @@ async def cache_file(
     """tg_file_id by video_id: after the first upload TG returns a file_id, and the
     same file can be sent again without downloading (yt-dlp/ffmpeg) or re-uploading.
     Canonical metadata is stored alongside the file_id (for captions and the
-    session) — it's stable across sends."""
+    session) - it's stable across sends."""
     async with aiosqlite.connect(DB_PATH) as db:
         await db.execute(
             """INSERT INTO file_cache (video_id, file_id, artist, track, album, year, genre, bio,
@@ -783,8 +778,8 @@ async def get_cached_file(video_id: str) -> dict | None:
 
 
 async def update_cached_artwork(video_id: str, artwork_url: str) -> None:
-    """Backfill artwork_url on old cache rows (created before the column was added
-    by hand in prod only). A narrow UPDATE without re-upserting the row."""
+    """Backfill artwork_url on old cache rows.
+    A narrow UPDATE without re-upserting the row."""
     async with aiosqlite.connect(DB_PATH) as db:
         await db.execute(
             "UPDATE file_cache SET artwork_url=? WHERE video_id=?",
@@ -793,7 +788,7 @@ async def update_cached_artwork(video_id: str, artwork_url: str) -> None:
         await db.commit()
 
 
-# ══════ Personal data retention (audit) ══════
+# ══════ Personal data retention ══════
 # queries.description and feedback store user texts indefinitely (and backups
 # multiply them). Retention cuts by days; functional tables (file_cache, usage,
 # sessions, user_prefs) are untouched. Expired facts are purged along the way.

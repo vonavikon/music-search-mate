@@ -1,18 +1,19 @@
 """The scope-artist evidence of a title credit names WHOLE performers.
 
-Live 27.11, «valentino» (the one-word query that is both an artist and a
-song): in two of eight runs the same-named song was not in the pool and the
-visitor got «Valentino Khan - Deep Down Low» or «Emanero, Valentino Merlo,
-Big One - Si Un Día Estás Sola». The round-3 gate of _scope_match compared
-the scope tokens with the credit tokens by inclusion, so «Valentino Khan»
-(a different artist whose name merely contains the word) counted as a song
-of the scope artist «Valentino».
+Failure shape with a one-word query that is both an artist and a song
+(«valentino»): the same-named song is not in the pool and the visitor gets
+«Valentino Khan - Deep Down Low» or «Emanero, Valentino Merlo, Big One - Si
+Un Día Estás Sola» instead. Token inclusion is not enough for _scope_match:
+comparing the scope tokens with the credit tokens by inclusion counts
+«Valentino Khan» (a different artist whose name merely contains the word)
+as a song of the scope artist «Valentino».
 
-Now a credit matches the scope when the whole credit equals it, or when one
+A credit matches the scope when the whole credit equals it, or when one
 performer of a collaboration list equals it (lists are split on commas and
 the separators x, vs, feat, ft, featuring, +, and). «Valentino Khan» names
 nobody called just «Valentino» and is somebody else's song: it gets the
-[чужой?] flag and the artist-scope guard sinks it.
+"[чужой?]" flag (RU: "somebody else's?") and the artist-scope guard sinks it.
+
 """
 import pytest
 
@@ -62,7 +63,7 @@ def test_other_scopes(title, channel, scope, expected):
 
 
 def test_khan_uploads_get_the_alien_marker_in_the_rank_input():
-    """The ranker sees the namesake-by-partial-name uploads as [чужой?]."""
+    """The ranker sees the partial-name namesake uploads as "[чужой?]" (RU: "somebody else's?")."""
     cands = [_cand(t, ch) for t, ch, _ in VALENTINO[:4]]
     text = engine._format_for_rank("valentino", {"scope_artist": "Valentino"}, cands)
     lines = [ln for ln in text.split("\n") if ln[:1].isdigit()]

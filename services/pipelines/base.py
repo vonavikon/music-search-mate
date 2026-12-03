@@ -1,12 +1,10 @@
 """Pipeline layer base: the context and the interface for intent pipelines.
 
-Stage 0 of the staged pipeline refactor: search_candidates() in
-services/llm_search.py keeps its head (pre-search gate, history context,
-LLM#1 extract, LLM-less raw fallback, destructive-block check,
-clarify-early check) and delegates the post-extract tail to a pipeline
-resolved by intent. Stage 0 routed every intent to LegacyPipeline; since
-then this_track, similar, mood, from_source and surprise got their own
-pipelines (see route() in services/pipelines/__init__.py), and LegacyPipeline
+search_candidates() in services/llm_search.py keeps its head (pre-search
+gate, history context, LLM#1 extract, LLM-less raw fallback, destructive-block
+check, clarify-early check) and delegates the post-extract tail to a pipeline
+resolved by intent (see route() in services/pipelines/__init__.py). this_track,
+similar, mood, from_source and surprise have their own pipelines; LegacyPipeline
 serves only the None and unknown intents.
 """
 from abc import ABC, abstractmethod
@@ -32,15 +30,15 @@ class PipelineContext:
     refinement-loop exclusions). extract is the parsed LLM#1 output dict;
     pipelines re-derive intent/signals/queries/etc. from it. t_start is the
     perf_counter checkpoint taken before LLM#1, t_extract the duration of
-    the extract step — both feed the per-step latency log lines.
+    the extract step - both feed the per-step latency log lines.
     """
 
     description: str                       # the user's query text
     context: list[dict] | None = None      # recent queries (recent_context)
     excluded_ids: set[str] | None = None   # video_ids rejected in refinement
     excluded_artists: set[str] | None = None  # _ref_key names of rejected artists
-    excluded_titles: set[str] | None = None  # rejected track titles/keys (title-level rejection, live-test F2)
-    restart_streak: int = 0                # miss streak len: >=2 rotates the similar neighbor window (F2)
+    excluded_titles: set[str] | None = None  # rejected track titles/keys (title-level rejection)
+    restart_streak: int = 0                # miss streak len: >=2 rotates the similar neighbor window
     metadata_svc: "MetadataService | None" = None  # Last.fm enrichment layer
     bothub: "BothubClient | None" = None   # LLM gateway client
     on_progress: "Callable | None" = None  # async streaming-status callback

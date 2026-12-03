@@ -1,14 +1,14 @@
-"""Official preference for «похожее» (owner's decision 24.11.2026).
+"""Official preference for «похожее».
 
-Live case 24.11: «similar to Europa Universalis 4 Conflict in Caribbean
-Soundtrack - DejvCz» crowned «Two Steps From Hell - Heart of Courage
+Without this guard, «similar to Europa Universalis 4 Conflict in Caribbean
+Soundtrack - DejvCz» crowns «Two Steps From Hell - Heart of Courage
 (Extended Version)» from the fan channel «afrosmaximus» while the official
-«Two Steps From Hell - Heart of Courage» sat lower in the same pool. The
+«Two Steps From Hell - Heart of Courage» sits lower in the same pool. The
 official-first guard groups by RECORD; this guard groups by PERFORMER and,
 for intent="similar" only, clamps a performer's other uploads that score up
 to 0.10 above the performer's best official original.
 
-Contract under test (services/llm_search.py, after the review of 24.11):
+Contract under test (services/llm_search.py):
   - official_preference_guard(out, intent, query_text, variant): the intent
     gate ("similar" after _normalize_intent), the 0.10 gap window, the
     clamp to max(0.0, best official - 0.02), the re-sort, the best_index
@@ -16,14 +16,14 @@ Contract under test (services/llm_search.py, after the review of 24.11):
   - it runs in the search_candidates choke point AFTER the official-first
     guard (which keeps its 0.05 clamp when it fires first) and BEFORE the
     variant-first guard (a requested variant still wins);
-  - what the rank tail demoted BY POSITION — the banned reference, live
-    recordings, tagged ref_banned / live_demoted in pipelines/legacy.py —
+  - what the rank tail demoted BY POSITION - the banned reference, live
+    recordings, tagged ref_banned / live_demoted in pipelines/legacy.py -
     keeps its score, so it takes no part in the guard, stays last through
     the re-sort and never receives the no-repeat shift;
   - the re-sort keeps the incoming order of every tie the guard did not
     create (the zero-score tail demote_same_source built must not shuffle);
   - the ANCHOR side is official by CHANNEL evidence only (Topic / VEVO /
-    channel naming the performer — never «official» in the title) AND an
+    channel naming the performer, never «official» in the title) AND an
     original recording (no variant marker, not flagged as noise);
   - the user's wording naming an edit version the rank tail has no
     canonical variant for (covers, karaoke, «расширенная версия»...) keeps
@@ -31,7 +31,7 @@ Contract under test (services/llm_search.py, after the review of 24.11):
   - performer key precedence: canonical_artist, then the title prefix
     before the first dash, then the channel minus " - Topic"/VEVO; an
     empty key never groups;
-  - the one new sentence lives in _RANK_RULES_SIMILAR alone.
+  - the one sentence lives in _RANK_RULES_SIMILAR alone.
 
 Conventions mirror tests/test_music_quality_guards.py and
 tests/test_search_choke.py: BothubClient.chat_json patched with a fake
@@ -67,7 +67,7 @@ from services.llm_search import (
 pytestmark = pytest.mark.usefixtures("no_ytdlp_network")
 
 
-# ════ the live pair ════
+# ════ the Heart of Courage pair ════
 
 _FAN_T = "Two Steps From Hell - Heart of Courage (Extended Version)"
 _FAN_CH = "afrosmaximus"
@@ -198,11 +198,11 @@ async def _search(bothub_client, entries, scored, pick=None, intent="similar",
 @pytest.mark.asyncio
 async def test_live_pair_official_leads_and_fan_extended_is_clamped(
         bothub_client, caplog):
-    """The 24.11 pair: the fan «(Extended Version)» at 0.85 over the official
-    upload on the artist's own channel at 0.80 (not enriched, so the
-    official-first guard has no official to anchor on) -> the official heads
-    the list, the fan is clamped to 0.80 - 0.02 = 0.78, best_index sits on
-    the official, exactly one INFO line reports it."""
+    """The Heart of Courage pair: the fan «(Extended Version)» at 0.85 over
+    the official upload on the artist's own channel at 0.80 (not enriched, so
+    the official-first guard has no official to anchor on) -> the official
+    heads the list, the fan is clamped to 0.80 - 0.02 = 0.78, best_index sits
+    on the official, exactly one INFO line reports it."""
     entries = [_FAN_E, _OFF_E]
     with caplog.at_level(logging.INFO, logger="bot.llm_search"):
         out = await _search(bothub_client, entries, [("bfan", 0.85), ("aoff", 0.80)])
@@ -252,7 +252,7 @@ async def test_studio_upload_stays_above_the_only_official_live_video(
     assert _log_lines(caplog) == []
 
 
-# --- the rank tail's positional demotions survive the guard (review, item 1) ---
+# --- the rank tail's positional demotions survive the guard ---
 
 @pytest.mark.asyncio
 async def test_banned_reference_stays_last(bothub_client, caplog):
@@ -290,7 +290,7 @@ async def test_live_upload_stays_last(bothub_client, caplog):
 @pytest.mark.asyncio
 async def test_review_repro_reference_and_live_upload_stay_last(
         bothub_client, caplog):
-    """The review's pool verbatim: the fan upload (best) over the official,
+    """Both demotions in one pool: the fan upload (best) over the official,
     a third candidate, a live video at 0.90 and the reference at 0.95. Both
     demoted uploads stay last with their scores, the official leads."""
     entries = [_FAN_E, _OFF_E, _V3, _LIVE, _REF]
@@ -311,7 +311,7 @@ async def test_review_repro_reference_and_live_upload_stay_last(
 
 @pytest.mark.asyncio
 async def test_same_source_tail_keeps_its_zero_score_order(bothub_client):
-    """wave 36 (demote_same_source) sends the reference's own source to the
+    """demote_same_source sends the reference's own source to the
     END of the pool before the rank; the ranker leaves those tracks at 0.0
     and their order must survive the guard's re-sort (the video_ids are
     deliberately NOT in alphabetical order). The reference names no artist,
@@ -338,7 +338,7 @@ async def test_same_source_tail_keeps_its_zero_score_order(bothub_client):
 @pytest.mark.asyncio
 async def test_no_repeat_shift_never_picks_the_reference(bothub_client, caplog):
     """Bot-style flow (user_id, the official delivered lately): the only
-    fresh candidate above the 0.45 trust bar is the banned reference — the
+    fresh candidate above the 0.45 trust bar is the banned reference - the
     shift used to crown it. It keeps the honest repeat instead."""
     weak = ("cv3", "Ivan Torrent - Human Legacy", "Ivan Torrent - Topic", 9_000_000)
     scored = [("bfan", 0.85), ("aoff", 0.80), ("cv3", 0.30), ("yref", 0.95)]
@@ -351,11 +351,11 @@ async def test_no_repeat_shift_never_picks_the_reference(bothub_client, caplog):
     assert "no-repeat" in caplog.text and "keeping the honest repeat" in caplog.text
 
 
-# --- a banned upload is never the anchor (review, item 2) ---
+# --- a banned upload is never the anchor ---
 
 @pytest.mark.asyncio
 async def test_banned_upload_is_never_the_anchor_enriched(bothub_client, caplog):
-    """The review's enriched repro. The fan upload carries the performer
+    """The enriched case. The fan upload carries the performer
     through canonical_artist; the performer's Topic upload in the pool IS
     the reference itself (banned to the tail by the rank tail). It used to
     become the anchor, the fan was clamped under it and the pick landed on
@@ -379,8 +379,8 @@ async def test_banned_upload_is_never_the_anchor_enriched(bothub_client, caplog)
 @pytest.mark.asyncio
 async def test_banned_upload_sharing_the_folded_key_is_no_anchor(
         bothub_client, caplog):
-    """The review's non-enriched repro: «ACDC - Thunderstruck» folds to the
-    same performer key as the banned «AC/DC - Topic» upload. Same key, but
+    """The non-enriched case: «ACDC - Thunderstruck» folds to the same
+    performer key as the banned «AC/DC - Topic» upload. Same key, but
     a banned upload is never grouped, so never an anchor."""
     fan = ("bfan", "ACDC - Thunderstruck", "ACDC Fans", 1_000_000)
     banned = ("zref", "Thunderstruck", "AC/DC - Topic", 40_000_000)
@@ -395,13 +395,13 @@ async def test_banned_upload_sharing_the_folded_key_is_no_anchor(
     assert _log_lines(caplog) == []
 
 
-# --- only an original recording anchors (review, item 4) ---
+# --- only an original recording anchors ---
 
 @pytest.mark.asyncio
 async def test_official_instrumental_is_no_anchor(bothub_client, caplog):
-    """The review's repro: a fan's studio upload at 0.85 over the official
-    Topic upload of the INSTRUMENTAL of another song at 0.80. The studio
-    upload stays first, as before the guard existed."""
+    """A fan's studio upload at 0.85 over the official Topic upload of the
+    INSTRUMENTAL of another song at 0.80. The studio upload stays first, as
+    before the guard existed."""
     studio = ("bfan", _OFF_T, "Trailer Music Fans", 2_000_000)
     instrumental = ("aoff", "Two Steps From Hell - Strength of a Thousand Men (Instrumental)",
                     "Two Steps From Hell - Topic", 40_000_000)
@@ -414,11 +414,11 @@ async def test_official_instrumental_is_no_anchor(bothub_client, caplog):
     assert _log_lines(caplog) == []
 
 
-# --- the user's wording outranks the guard (review, item 6) ---
+# --- the user's wording outranks the guard ---
 
 @pytest.mark.asyncio
 async def test_query_asking_for_covers_disables_the_guard(bothub_client, caplog):
-    """The review's repro: «похожее на эпичное, только каверы». The cover at
+    """The covers case: «похожее на эпичное, только каверы». The cover at
     0.85 stays above the official upload of another record at 0.80."""
     cover = ("bcov", "Two Steps From Hell - Victory (Cover)", "Cover Band", 2_000_000)
     official = ("aoff", "Two Steps From Hell - Strength of a Thousand Men",
@@ -526,9 +526,9 @@ async def test_choke_runs_after_the_official_first_guard(bothub_client, caplog):
 
 @pytest.mark.asyncio
 async def test_choke_variant_guard_keeps_the_last_word(bothub_client, caplog):
-    """The user asked for the extended version: the performer guard clamps
-    the fan edit under the original (0.78), and the variant guard that runs
-    AFTER it presses the original below the requested edit — the edit leads
+    """An explicitly requested edit version: the performer guard clamps the
+    fan edit under the original (0.78), and the variant guard that runs
+    AFTER it presses the original below the requested edit - the edit leads
     again and is the pick."""
     with caplog.at_level(logging.INFO, logger="bot.llm_search"):
         out = await _choke(bothub_client, _out([_fan(), _off()]),
@@ -557,10 +557,10 @@ async def test_choke_wording_gate_is_fed_from_the_query(bothub_client, caplog):
 
 @pytest.mark.asyncio
 async def test_choke_keeps_tail_demoted_last_and_untouched(bothub_client, caplog):
-    """The review's repro pool as the choke point receives it: the rank
+    """The pool with both demotions as the choke point receives it: the rank
     tail already placed the live video and the banned reference last (by
     position, scores untouched). The guard clamps the fan and leaves the
-    two exactly where they were — last, scores untouched (the demoted block
+    two exactly where they were - last, scores untouched (the demoted block
     orders by those scores: 0.95 before 0.90)."""
     out = _out([
         _fan("bfan"), _off("aoff"),
@@ -585,7 +585,7 @@ async def test_choke_no_repeat_shift_skips_tail_demoted(bothub_client, caplog,
                                                         demoted):
     """The no-repeat shift of the choke point: the official was delivered
     lately, the only fresh candidate above the trust bar is a tail-demoted
-    upload (the banned reference / a live video) — it must not take the
+    upload (the banned reference / a live video) - it must not take the
     slot; the honest repeat stands. Nothing is clamped here, so the shift
     is the only thing that acts."""
     tail = (_c("yref", "Porcelain", "Moby - Topic", 0.95, ref_banned=True)
@@ -665,8 +665,8 @@ def test_gap_over_threshold_fan_keeps_its_win_with_a_control(caplog):
 ])
 def test_fan_only_and_official_only_groups_untouched(pair, caplog):
     """A group needs BOTH sides. Each untouched pair (Audiomachine) rides
-    in the same run as the live pair (Two Steps From Hell — the control
-    that does move)."""
+    in the same run as the Heart of Courage pair (Two Steps From Hell, the
+    control that does move)."""
     guard = _guard()
     a, b = pair
     out = _out([_c(*a), _fan("zfan", 0.85), _c(*b), _off("aoff", 0.80)])
@@ -810,7 +810,7 @@ def test_unclamped_fan_tied_with_the_official_does_not_take_the_slot(caplog):
 
 
 def test_empty_performer_key_never_groups(caplog):
-    """Nothing to group by — a title naming nobody on a nameless channel,
+    """Nothing to group by - a title naming nobody on a nameless channel,
     next to an official upload of a compilation shelf: the pool stands."""
     guard = _guard()
     out = _out([
@@ -856,7 +856,7 @@ def test_prefix_less_unenriched_fan_upload_is_not_grouped(caplog):
     the record. A fan upload whose title names nobody («Heart of Courage
     (Extended Version)» on «afrosmaximus») carries its uploader as its key
     and so shares no group with «Heart of Courage» on «Two Steps From
-    Hell». The same upload enriched with the real artist does —
+    Hell». The same upload enriched with the real artist does:
     canonical_artist is the first evidence."""
     guard = _guard()
     title, official = "Heart of Courage (Extended Version)", _off()
@@ -888,7 +888,7 @@ def test_clamp_never_goes_below_zero(caplog):
     assert out.best_index == 0
 
 
-# --- tail-demoted uploads take no part in the guard (review, items 1 and 2) ---
+# --- tail-demoted uploads take no part in the guard ---
 
 def test_banned_upload_is_never_grouped_anchored_or_clamped(caplog):
     """The banned reference shares the performer key with the fan upload
@@ -909,7 +909,7 @@ def test_banned_upload_is_never_grouped_anchored_or_clamped(caplog):
 def test_live_demoted_upload_is_neither_clamped_nor_a_veto(caplog):
     """A live recording the rank tail sank keeps its raw score. It is not a
     clamp target, and it must not count as the group's best «other» upload
-    either — otherwise its 0.95 would read as a wide gap and spare the
+    either: otherwise its 0.95 would read as a wide gap and spare the
     studio fan upload next to it."""
     guard = _guard()
     live = _c("zlive", "Two Steps From Hell - Victory (Live)", _FAN_CH, 0.95,
@@ -923,7 +923,7 @@ def test_live_demoted_upload_is_neither_clamped_nor_a_veto(caplog):
 
 def test_a_demoted_pick_is_never_followed(caplog):
     """Defensive branch: should the pick itself be a tail-demoted upload
-    (the rank tail never leaves it so), the re-sort does not follow it —
+    (the rank tail never leaves it so), the re-sort does not follow it:
     the slot index stays and the demoted upload never becomes the pick."""
     guard = _guard()
     live = _c("zlive", "Two Steps From Hell - Victory (Live)", _FAN_CH, 0.95,
@@ -975,7 +975,7 @@ def test_official_live_upload_is_never_the_anchor(caplog):
 # ════ 4. officialness: channel evidence, original recordings ════
 
 def test_channel_evidence_enriched_topic_vevo():
-    """The channel evidences the brief names hold for this guard: an
+    """The channel evidences that hold for this guard: an
     enriched candidate whose canonical artist is its channel, a ' - Topic'
     channel with no enrichment, a VEVO channel. A compilation pseudo-artist
     equal to the channel names no performer."""
@@ -1004,7 +1004,7 @@ def test_fan_channel_is_never_official():
 def test_channel_naming_the_performer_counts_without_enrichment():
     """The evidence the official-first guard lacks: the title prefix IS the
     channel (Topic/VEVO stripped, spaces ignored), read without enrichment.
-    It lifts only this guard — the official-first guard's detector keeps
+    It lifts only this guard: the official-first guard's detector keeps
     its old answer for the same candidate."""
     from services.llm_search import _is_official_channel, _is_official_upload
 
@@ -1024,8 +1024,8 @@ def test_channel_naming_the_performer_counts_without_enrichment():
 
 
 def test_official_in_the_title_is_no_evidence_for_this_guard(caplog):
-    """Review item 5: for THIS guard officialness rests on the channel
-    only. «Queen - Bohemian Rhapsody (Official Video)» on «Queen Official
+    """For THIS guard officialness rests on the channel only.
+    «Queen - Bohemian Rhapsody (Official Video)» on «Queen Official
     Tribute» must not anchor over «Queen - We Will Rock You» on «Rock
     Classics». The official-first guard's detector is not changed: it
     still reads the word in the title."""
@@ -1053,10 +1053,10 @@ def test_official_in_the_title_is_no_evidence_for_this_guard(caplog):
     ("Two Steps From Hell - Strength of a Thousand Men (Extended Version)", False),
 ])
 def test_only_an_original_recording_anchors(title, is_noise, caplog):
-    """Review item 4: an anchor must be an original recording. The official
-    Topic upload of an instrumental / karaoke / slowed / extended edit is
-    official by its channel, yet it must not pull a fan's studio upload of
-    another song under it."""
+    """An anchor must be an original recording. The official Topic upload
+    of an instrumental / karaoke / slowed / extended edit is official by its
+    channel, yet it must not pull a fan's studio upload of another song
+    under it."""
     from services.llm_search import _is_official_channel, _is_original_upload
 
     edit = _c("aoff", title, "Two Steps From Hell - Topic", 0.80, is_noise=is_noise)
@@ -1073,7 +1073,7 @@ def test_only_an_original_recording_anchors(title, is_noise, caplog):
     assert _log_lines(caplog) == []
 
 
-# ════ 5. the user's wording names an edit version (review, item 6) ════
+# ════ 5. the user's wording names an edit version ════
 
 @pytest.mark.parametrize("text", [
     "похожее на эпичное, только каверы",
@@ -1101,7 +1101,7 @@ def test_wording_naming_an_edit_version_disables_the_guard(text):
 
 def test_wording_gate_needs_the_missing_canonical_variant():
     """A KNOWN variant (the text override resolves it into target.variant)
-    keeps the guard on — the variant-first guard then has the last word.
+    keeps the guard on: the variant-first guard then has the last word.
     A wording without any version word is no gate either."""
     guard = _guard()
     slowed = _c("zfan", "Two Steps From Hell - Heart of Courage (Slowed)",
@@ -1142,7 +1142,7 @@ def test_performer_key_precedence():
     assert _performer_key(_c("a", "01 - Kashmir", "Led Zeppelin - Topic", 0.5)) == "ledzeppelin"
     assert _performer_key(_c("a", "Официальный клип - Пачка сигарет", "Кино", 0.5)) == "кино"
 
-    # a fan channel is a performer key of its own — never the performer's
+    # a fan channel is a performer key of its own, never the performer's
     assert _performer_key(_c("a", "Heart of Courage (Extended Version)", _FAN_CH, 0.5)) == "afrosmaximus"
 
     # nothing names a performer: "" (never grouped)
@@ -1159,7 +1159,7 @@ def test_performer_key_precedence():
 
 def test_similar_rank_prompt_prefers_the_official_recording():
     """ONE sentence in _RANK_RULES_SIMILAR: the official recording beats a
-    fan upload, a remix and an extended version, other things equal — and
+    fan upload, a remix and an extended version, other things equal - and
     it lives in the similar prompt alone (the legacy combined prompt stays
     verbatim)."""
     assert _RANK_RULES_SIMILAR.count(_RULE) == 1

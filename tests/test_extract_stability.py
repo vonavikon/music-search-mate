@@ -1,14 +1,14 @@
-"""Extract stability (acceptance 17.11): the SAME self-contained text must
-read the SAME way across runs.
+"""Extract stability: the SAME self-contained text must read the SAME way
+across runs.
 
 Two deterministic layers over LLM#1 in services/llm_search.py:
-  1. the extract-verdict cache — the first successful reading of a fresh
+  1. the extract-verdict cache: the first successful reading of a fresh
      text is persisted as a fact ("xtract", <key>, "cls") and every later
      identical text reuses it verbatim, LLM#1 skipped. Contextual
      refinements (context / excluded_* / source_anchor) are never cached;
      block and clarify verdicts are never cached and never served;
      store=None and every cache error degrade to the plain LLM#1 flow;
-  2. the text variant pre-detector (_text_variant) — a variant modifier
+  2. the text variant pre-detector (_text_variant): a variant modifier
      NAMED IN THE USER'S TEXT overrides the extract's target.variant (the
      text wins in one direction only: no marker in the text -> the LLM's
      variant stands).
@@ -45,7 +45,7 @@ pytestmark = pytest.mark.usefixtures("no_ytdlp_network")
 # ════ helpers ════
 
 def _extract_json(intent="this_track", target=None, queries=None, block=None):
-    """LLM#1 extract — a fake already-parsed answer."""
+    """LLM#1 extract: a fake already-parsed answer."""
     out = {
         "intro": "Ищу редакт-версию трека...",
         "intent": intent,
@@ -62,7 +62,7 @@ def _extract_json(intent="this_track", target=None, queries=None, block=None):
 
 
 def _rank_json(scores, best_index=0):
-    """LLM#2 rank — scores is a list of (video_id, score) in ranked order."""
+    """LLM#2 rank: scores is a list of (video_id, score) in ranked order."""
     return {
         "ranked": [{"video_id": vid, "score": sc, "rationale": "ok"}
                    for vid, sc in scores],
@@ -75,8 +75,8 @@ def _rank_json(scores, best_index=0):
 
 
 def _way_i_are_pool():
-    """The incident pool (test_variant_modifiers.py): the official original
-    plus slowed/sped-up fan edits of the same record."""
+    """The pool of test_variant_modifiers.py: the official original plus
+    slowed/sped-up fan edits of the same record."""
     return [
         {"video_id": "v1", "title": "Timbaland - The Way I Are",
          "channel": "TimbalandVEVO", "duration": 250, "views": 90_000_000},
@@ -91,7 +91,7 @@ class _MemoryStore:
     """The services.store contract the cache needs (get_fact/save_fact, the
     signatures _sonar_ground_cached uses), in memory: the first successful
     verdict persists, the second run hits. read_error/write_error make the
-    corresponding op raise — the cache must degrade, never break search."""
+    corresponding op raise: the cache must degrade, never break search."""
 
     def __init__(self, read_error=None, write_error=None):
         self.facts = {}
@@ -142,7 +142,7 @@ async def _run(desc, bothub, store=None, **kwargs):
 def test_extract_cache_key_folds_text_and_marks_context():
     """The key is "xv1:" + sha1 of the fuzzy-normalized text: case,
     punctuation and whitespace fold (the same text always hits). Every
-    contextual argument adds the "|ctx" suffix — such keys are structurally
+    contextual argument adds the "|ctx" suffix: such keys are structurally
     unequal to fresh keys and are never read or written."""
     fresh = _extract_cache_key("Black Coffee and Cifgarute!")
     assert fresh.startswith("xv1:")
@@ -178,7 +178,7 @@ def test_extract_verdict_cacheable_matrix():
     # clarify verdict (no queries, no target) on a non-surprise intent
     assert _extract_verdict_cacheable(
         _extract_json(intent="mood", queries=[])) is False
-    # surprise legitimately carries empty queries — cacheable
+    # surprise legitimately carries empty queries: cacheable
     assert _extract_verdict_cacheable(
         _extract_json(intent="surprise", queries=[])) is True
     # degradation / junk
@@ -190,11 +190,11 @@ def test_extract_verdict_cacheable_matrix():
 # ════ 2. the cache roundtrip: the same text pins its reading ════
 
 async def test_cache_roundtrip_second_run_skips_llm1(bothub_client, caplog):
-    """THE flake fix. Run 1 (cold cache): LLM#1 classifies once and the
-    verdict is saved under ("xtract", <xv1 key>, "cls") as JSON. Run 2,
-    SAME text: the verdict comes from the cache — LLM#1 is never called
-    (only llm-rank remains), a hit is not re-saved, and the result is
-    identical (intent/target/queries/signals from the cache)."""
+    """Run 1 (cold cache): LLM#1 classifies once and the verdict is saved
+    under ("xtract", <xv1 key>, "cls") as JSON. Run 2, SAME text: the verdict
+    comes from the cache, LLM#1 is never called (only llm-rank remains), a
+    hit is not re-saved, and the result is identical (intent/target/queries/
+    signals from the cache)."""
     store = _MemoryStore()
     calls = []
     extract_answer = _extract_json(
@@ -219,7 +219,7 @@ async def test_cache_roundtrip_second_run_skips_llm1(bothub_client, caplog):
     assert key.startswith("xv1:") and "|ctx" not in key
     assert json.loads(payload) == verbatim
     assert store.get_calls == [(artist, key, lang)]
-    # no hit yet — the first run was the write
+    # no hit yet: the first run was the write
     assert not any("extract verdict cache hit" in r.getMessage()
                    for r in caplog.records)
 
@@ -285,7 +285,7 @@ async def test_block_verdict_not_cached(bothub_client):
 async def test_poisoned_block_row_never_served(bothub_client):
     """A block verdict sitting in the store (a corrupt/hand-written row) is
     not SERVED either: the read path applies the same eligibility, treats
-    the row as a miss, classifies fresh — and the good verdict overwrites
+    the row as a miss, classifies fresh, and the good verdict overwrites
     the poison (the cache self-heals)."""
     store = _MemoryStore()
     calls = []
@@ -304,7 +304,7 @@ async def test_poisoned_block_row_never_served(bothub_client):
 
 
 async def test_clarify_verdict_not_cached(bothub_client):
-    """A clarify extract (no queries, no target — the unstable garbage the
+    """A clarify extract (no queries, no target: the unstable garbage the
     clarify-early guard drops) never enters the cache."""
     store = _MemoryStore()
     calls = []
@@ -320,8 +320,7 @@ async def test_clarify_verdict_not_cached(bothub_client):
 
 async def test_store_none_previous_behavior_no_cache_logs(
         bothub_client, caplog):
-    """store=None (legacy callers, tests): everything works exactly as
-    before — the LLM#1 flow runs and no cache log line appears."""
+    """store=None: the plain LLM#1 flow runs and no cache log line appears."""
     calls = []
 
     with patch.object(bothub_client, "chat_json",
@@ -337,7 +336,7 @@ async def test_store_none_previous_behavior_no_cache_logs(
 
 
 async def test_degraded_extract_none_not_written(bothub_client):
-    """LLM#1 degradation (extract None — bothub dead): the raw-search
+    """LLM#1 degradation (extract None, bothub dead): the raw-search
     fallback runs and NOTHING enters the cache (a dead reading would poison
     the text for 30 days)."""
     store = _MemoryStore()
@@ -359,7 +358,7 @@ async def test_degraded_extract_none_not_written(bothub_client):
 
 async def test_cache_read_error_degrades_to_llm(bothub_client):
     """A store that raises on read (db locked): plain LLM#1 flow, the search
-    is unaffected — the auxiliary-layer doctrine."""
+    is unaffected (an auxiliary layer never breaks the main one)."""
     store = _MemoryStore(read_error=RuntimeError("db locked"))
     calls = []
 
@@ -407,9 +406,10 @@ def test_text_variant_markers_and_boundaries(text, want):
 
 async def test_text_marker_fills_missing_llm_variant(bothub_client, caplog):
     """«timbaland the way i are slowed» while LLM#1 dropped the variant
-    (variant=None — the flake): the text marker fills it — target.variant,
-    signals["variant"], the «Вариант-запрос:» rank note and the choke-point
-    guard all see the FINAL slowed value (the slowed upload wins the pool)."""
+    (variant=None): the text marker fills it. target.variant,
+    signals["variant"], the «Вариант-запрос:» (RU: "Variant request") rank
+    note and the choke-point guard all see the FINAL slowed value (the
+    slowed upload wins the pool)."""
     calls = []
     captured = {}
 
@@ -440,10 +440,9 @@ async def test_text_marker_fills_missing_llm_variant(bothub_client, caplog):
 
 async def test_text_marker_wins_over_conflicting_llm_variant(
         bothub_client, caplog):
-    """The text says «sped up» while LLM#1 answered slowed (the flake's
-    wrong-variant form): the TEXT wins — the override replaces the extract's
-    variant before the canonical point, the rank note and the pool follow
-    sped_up."""
+    """The text says «sped up» while LLM#1 answered slowed: the TEXT wins.
+    The override replaces the extract's variant before the canonical point;
+    the rank note and the pool follow sped_up."""
     captured = {}
 
     async def fake_chat(system, user, max_tokens=None, trace=None,
@@ -470,9 +469,10 @@ async def test_text_marker_wins_over_conflicting_llm_variant(
 
 async def test_llm_variant_kept_when_text_has_no_marker(bothub_client,
                                                         caplog):
-    """No marker in the text, variant from LLM#1: NEVER touched — the model
-    may have understood the wish from context («замедли ту песню» names it,
-    a dialog-driven wish may resolve through signals)."""
+    """No marker in the text, variant from LLM#1: NEVER touched. The model
+    may have understood the wish from context («замедли ту песню», RU:
+    "slow down that song", names it; a dialog-driven wish may resolve
+    through signals)."""
     async def fake_chat(system, user, max_tokens=None, trace=None,
                         gen_name="llm", model=None):
         if gen_name == "llm-extract":
@@ -495,12 +495,12 @@ async def test_llm_variant_kept_when_text_has_no_marker(bothub_client,
 # ════ 5. cache + pre-detector together ════
 
 async def test_cached_variant_none_plus_text_marker(bothub_client):
-    """The flake end-to-end: run 1 reads the text with variant=None from
-    LLM#1 — the CACHE stores the verbatim verdict (None), while the final
-    result of run 1 already carries the overridden slowed. Run 2 hits the
-    cached variant=None verdict and the override re-applies to it: the
-    deterministic layer runs after the cache, so the final variant is
-    slowed in BOTH runs."""
+    """Cache and pre-detector together: run 1 reads the text with
+    variant=None from LLM#1. The CACHE stores the verbatim verdict (None),
+    while the final result of run 1 already carries the overridden slowed.
+    Run 2 hits the cached variant=None verdict and the override re-applies
+    to it: the deterministic layer runs after the cache, so the final
+    variant is slowed in BOTH runs."""
     store = _MemoryStore()
     calls = []
     extract_answer = _extract_json(
@@ -512,7 +512,7 @@ async def test_cached_variant_none_plus_text_marker(bothub_client):
                       side_effect=_chat_stub(extract_answer, calls)):
         out1 = await _run("timbaland the way i are slowed",
                           bothub_client, store=store)
-    # the cache pinned the verbatim LLM verdict — variant stayed None there
+    # the cache pinned the verbatim LLM verdict: variant stayed None there
     assert json.loads(store.save_calls[0][3])["target"]["variant"] is None
     # ...but run 1's FINAL variant was already overridden from the text
     assert out1.signals.get("variant") == "slowed"
@@ -528,19 +528,20 @@ async def test_cached_variant_none_plus_text_marker(bothub_client):
     assert out2.candidates[out2.best_index].video_id == "v2"
 
 
-# ===== miss-valve (18.11, agent B) =====
-# The "Не то" (miss) valve (2026-11-18): a miss press invalidates the
+# ===== miss valve =====
+# The "Не то" (RU: "Not it") valve: a miss press invalidates the
 # extract-verdict cache row of the search's OWN description, so a poisoned
 # first reading is not replayed for 30 days. Covered here: store.delete_fact
 # (the row DELETE the invalidation needs) and the handler wiring. The helper
-# itself (invalidate_extract_verdict) lives in services/llm_search (agent A)
-# — it is patched in, never imported for real.
+# itself (invalidate_extract_verdict) lives in services/llm_search and is
+# patched in, never imported for real.
 
 
 def _mv_state(desc, rejected=()):
     """A saved query state as _finish_search/_save_state writes it. desc is
     the search's own text; on a refine chain it already carries the "Не то:"
-    tail — the helper simply won't match such keys (its concern, not ours)."""
+    (RU: "Not it:") tail; the helper never matches such keys (its concern,
+    not ours)."""
     from services.llm_search import Candidate
     return {
         "candidates": [
@@ -556,7 +557,7 @@ def _mv_state(desc, rejected=()):
 
 
 def _mv_update_context(data):
-    """A fb-callback (update, context) — the MagicMock pattern of
+    """A fb-callback (update, context): the MagicMock pattern of
     tests/test_handler.py (CallbackQuery is a frozen TelegramObject)."""
     from unittest.mock import AsyncMock, MagicMock
     from telegram import User
@@ -616,11 +617,12 @@ async def test_mv_delete_fact_roundtrip(tmp_path, monkeypatch):
 
 
 async def test_mv_miss_press_invalidates_extract_verdict(monkeypatch, caplog):
-    """A "Не то" press calls invalidate_extract_verdict with the search's OWN
-    desc (from the saved state) and the store module — exactly once per
-    press, and the True result is logged. A desc already carrying the "Не то:"
-    tail (a refine chain) is passed as is: whether it matches a cacheable key
-    is the helper's concern (it returns False there), not the handler's."""
+    """A "Не то" (RU: "Not it") press calls invalidate_extract_verdict with
+    the search's OWN desc (from the saved state) and the store module,
+    exactly once per press, and the True result is logged. A desc already
+    carrying the "Не то:" tail (a refine chain) is passed as is: whether it
+    matches a cacheable key is the helper's concern (it returns False
+    there), not the handler's."""
     import logging
     from contextlib import ExitStack
     from unittest.mock import AsyncMock
@@ -657,8 +659,8 @@ async def test_mv_miss_press_invalidates_extract_verdict(monkeypatch, caplog):
 
 
 async def test_mv_valve_error_never_breaks_miss_chain(monkeypatch, caplog):
-    """The valve is auxiliary: the helper raising degrades to a warning —
-    the miss chain still registers the feedback and delivers the next
+    """The valve is auxiliary: the helper raising degrades to a warning; the
+    miss chain still registers the feedback and delivers the next
     candidate."""
     import logging
     from contextlib import ExitStack
@@ -686,7 +688,7 @@ async def test_mv_valve_error_never_breaks_miss_chain(monkeypatch, caplog):
 
 
 async def test_mv_hit_press_does_not_invalidate(monkeypatch):
-    """A "То" (hit) press is the opposite signal — the valve must stay
+    """A "То" (RU: "It") press is the opposite signal: the valve must stay
     silent (the cached reading was CONFIRMED correct)."""
     from contextlib import ExitStack
     from unittest.mock import AsyncMock
@@ -709,11 +711,10 @@ async def test_mv_hit_press_does_not_invalidate(monkeypatch):
     mocks["insert_feedback"].assert_awaited_once()
 
 
-# ════ 6. deterministic tie-break (18.11 acceptance) ════
-# The 18.11 acceptance flake: three candidates scored 0.40 by the ranker and
-# the winner jumped between runs — Python sort is stable, so with equal
-# scores the order was whatever YouTube's result order fed in. Every score
-# sort in services/llm_search.py now carries the (-score, video_id) key.
+# ════ 6. deterministic tie-break ════
+# With equal scores the winner jumped between runs: Python sort is stable,
+# so the order was whatever YouTube's result order fed in. Every score sort
+# in services/llm_search.py carries the (-score, video_id) key.
 
 def _tie_slowed_pool(order):
     """Three slowed uploads of one record (all matching the «slowed»
@@ -736,7 +737,7 @@ async def test_tiebreak_variant_guard_equal_scores(bothub_client):
     """End-to-end through search_candidates: the ranker scores all three
     slowed uploads 0.40, the variant guard re-sorts (the LAST score sort of
     the choke point). With the pool fed z-first in one run and a-first in
-    the other, the FINAL order is identical — by video_id — and the best
+    the other, the FINAL order is identical (by video_id) and the best
     stays on the LLM's picked video in both runs."""
     from services.llm_search import search_candidates as _sc
 
@@ -777,7 +778,7 @@ async def test_tiebreak_variant_guard_equal_scores(bothub_client):
 
 async def test_tiebreak_rerank_pool_equal_scores_with_reference(bothub_client):
     """rerank_pool's own sorts (score + the reference-ban composite): three
-    candidates all at 0.40, one of them the reference — the non-reference
+    candidates all at 0.40, one of them the reference. The non-reference
     pair orders by video_id ahead of the reference, same for both input
     orders of the pool."""
     from services.llm_search import Candidate, rerank_pool
@@ -851,11 +852,11 @@ async def test_invalidate_deletes_the_cached_row():
 
 
 async def test_invalidate_contextual_desc_is_a_noop():
-    """A desc carrying the handler's «Не то:» tail is a DIFFERENT text: its
-    sha differs (no |ctx suffix — the suffix only comes from the contextual
-    PARAMETERS, which stay None here), so the delete aims at a row that was
-    never cached and returns False. The call DID happen — with the other
-    key, never the fresh text's one."""
+    """A desc carrying the handler's «Не то:» (RU: "Not it:") tail is a
+    DIFFERENT text: its sha differs (no |ctx suffix: the suffix only comes
+    from the contextual PARAMETERS, which stay None here), so the delete
+    aims at a row that was never cached and returns False. The call DID
+    happen, with the other key, never the fresh text's one."""
     from services.llm_search import invalidate_extract_verdict
 
     store = _DeleteStore()

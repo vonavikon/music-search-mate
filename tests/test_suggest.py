@@ -1,4 +1,4 @@
-"""Tests for services/suggest.py (B3: YouTube search-suggest normalization).
+"""Tests for services/suggest.py (YouTube search-suggest normalization).
 
 Contract under test:
   - parser: the client=firefox 2-element JSON array parses to up to 4
@@ -88,7 +88,7 @@ def test_parse_malformed_shapes(bad):
                          ids=["empty-suggestions", "no-strings"])
 def test_parse_valid_shape_without_strings(ok):
     """The right shape with zero usable suggestions is a VALID empty result
-    ([] — cacheable), not a malformed payload (None)."""
+    ([] - cacheable), not a malformed payload (None)."""
     assert _parse_suggestions(ok) == []
 
 
@@ -156,7 +156,7 @@ async def test_yt_suggest_malformed_payload_empty(monkeypatch):
 ], ids=["timeout-exception", "generic-exception"])
 async def test_yt_suggest_fetch_raises_fails_soft(monkeypatch, explode):
     """A raising fetch layer (timeout or anything else) -> [], never a raise
-    — the fail-soft contract the pipeline relies on."""
+    - the fail-soft contract the pipeline relies on."""
     async def broken(query, timeout):
         raise explode
 

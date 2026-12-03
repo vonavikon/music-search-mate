@@ -1,10 +1,10 @@
-"""Tests for the SurprisePipeline (Stage 3b of the pipeline refactor).
+"""Tests for the SurprisePipeline.
 
 Contract under test:
   - run-direct contract (NO routing here: the registry line
     "'surprise': SurprisePipeline()" in services/pipelines/__init__.py is
-    wired by the lead after merge; the e2e tests simulate it by patching
-    the route() lookup in services.llm_search);
+    not under test; the e2e tests simulate it by patching the
+    route() lookup in services.llm_search);
   - the pool: hit artists (store.get_user_hit_artists) -> getSimilar
     neighbors (up to 3 hit artists, 3 neighbors each); the hit artists
     themselves and other hit artists never enter the pool;
@@ -21,7 +21,7 @@ Contract under test:
     in the head); the head does NOT clarify-early on a surprise extract
     with empty queries (while other intents with empty queries still do);
   - SearchOut shape: ONE candidate at best_index 0, confidence "medium",
-    a template verdict with no long dash (—).
+    a template verdict with no long dash (U+2014).
 
 Mocking follows tests/test_mood_pipeline.py: BothhubClient.chat_json
 patched on the bothub_client fixture (already-parsed dicts, dispatched by
@@ -62,7 +62,7 @@ def surprise_route(monkeypatch):
 # ════ helpers (canned fixtures, the pattern of test_mood_pipeline.py) ════
 
 def _extract_json(intent="surprise", queries=None, intro="Ищу незнакомое..."):
-    """LLM#1 extract — a fake parsed dict (surprise flavor: queries default
+    """LLM#1 extract: a fake parsed dict (surprise flavor: queries default
     to [], the legitimate pure-surprise extract)."""
     return {
         "intro": intro,
@@ -89,7 +89,7 @@ class _FakeStore:
     """get_user_hit_artists returns the canned hit list and records the
     call; recent_context returns the canned recent queries (best_title
     'Artist - Track' rows); get_recent_best_titles returns the canned
-    delivered titles (the F5 delivered-track exclusion)."""
+    delivered titles (the delivered-track exclusion)."""
     _lastfm_key = ""
 
     def __init__(self, hit_artists=None, recent=None, delivered=None):
@@ -147,7 +147,7 @@ def _capture_search(captured, entries):
     return cap
 
 
-# ════ 1. run-direct contract (no routing: the lead wires the registry) ════
+# ════ 1. run-direct contract (no routing: the registry line is not under test) ════
 
 def test_surprise_pipeline_is_stateless():
     """One shared instance with no mutable instance attributes: safe for
@@ -274,12 +274,12 @@ async def test_candidate_by_recent_query_artist_dropped(bothub_client, surprise_
     assert [c.video_id for c in out.candidates] == ["v2"]
 
 
-# ════ 3b. novelty: token overlap + the candidate verifier (audit x2) ════
+# ════ 3b. novelty: token overlap + the candidate verifier ════
 
 @pytest.mark.asyncio
 async def test_neighbor_token_overlap_excluded(bothub_client, surprise_route, caplog):
-    """Audit x2: a getSimilar neighbor sharing a significant name token
-    (>=4 chars, normalized) with a hit artist never enters the pool —
+    """A getSimilar neighbor sharing a significant name token
+    (>=4 chars, normalized) with a hit artist never enters the pool:
     "Depeche Mode & Martin Gore" after Depeche Mode is the same act, not a
     discovery. Honest limit pinned right next to it: "Dave Gahan" shares no
     token and DOES enter (the verifier below is the second net). One log
@@ -307,10 +307,10 @@ async def test_neighbor_token_overlap_excluded(bothub_client, surprise_route, ca
 
 @pytest.mark.asyncio
 async def test_pick_skips_candidate_similar_to_hit_artist(bothub_client, surprise_route, caplog):
-    """Audit x2, candidate-side verifier: the best candidate by the pick
+    """Candidate-side verifier: the best candidate by the pick
     order whose channel is half-similar to a hit artist
     (artist_match >= 0.5: "Depeche Mode Live" contains "Depeche Mode" =
-    0.95) is the same act again — the NEXT candidate delivers, with a log
+    0.95) is the same act again: the NEXT candidate delivers, with a log
     line naming the rule."""
     store = _FakeStore(hit_artists=["Depeche Mode"])
     svc = _MetaSvcNeighbors(neighbors={"Depeche Mode": ["Molchat Doma"]})
@@ -374,7 +374,7 @@ def test_title_artist_splits_dash_variants():
 
 @pytest.mark.asyncio
 async def test_verdict_uses_title_parsed_artist(bothub_client, surprise_route):
-    """Audit x2, attribution: the reason line names the canonical artist
+    """Attribution: the reason line names the canonical artist
     parsed from the candidate TITLE ("Viktor Tsoi - Gruppa Krovi" on the
     "Kino - Topic" channel), not the uploader channel; a title without an
     artist split falls back to the channel. No long dash in either."""
@@ -581,7 +581,7 @@ async def test_clarify_early_still_fires_for_other_intents(bothub_client):
 
 @pytest.mark.asyncio
 async def test_verdict_templates_one_line_no_long_dash(bothub_client, surprise_route):
-    """Both verdict templates: one line, Russian, no long dash (—), and
+    """Both verdict templates: one line, Russian, no long dash (U+2014), and
     the grown-from-hits variant names the neighbor and the hit artist."""
     store = _FakeStore(hit_artists=["Kino"])
     svc = _MetaSvcNeighbors(neighbors={"Kino": ["Molchat Doma"]})
@@ -605,13 +605,13 @@ async def test_verdict_templates_one_line_no_long_dash(bothub_client, surprise_r
     assert out.queries == ["Molchat Doma"]
 
 
-# ════ 7. the nonsense gate (acceptance e1) ════
+# ════ 7. the nonsense gate ════
 
 @pytest.mark.asyncio
 async def test_nonsense_input_clarifies_instead_of_recommending(
         bothub_client, surprise_route, caplog):
-    """Acceptance e1: garbage («ппп») that LLM#1 still labeled surprise must
-    clarify — no candidates, no store read, no YouTube search — with the
+    """Garbage («ппп») that LLM#1 still labeled surprise must clarify:
+    no candidates, no store read, no YouTube search, with the
     surprise clarify question from _CLARIFY_QUESTIONS and the
     'surprise: nonsense gate -> clarify' log line."""
     from services.llm_search import _CLARIFY_QUESTIONS
@@ -662,7 +662,7 @@ async def test_nonsense_gate_picks_question_language():
 async def test_valid_short_input_unaffected_by_nonsense_gate(
         bothub_client, surprise_route):
     """Real laconic input is NOT garbage: «удиви» (letters) and «не знаю»
-    (valid words) keep the normal surprise flow — a delivered candidate,
+    (valid words) keep the normal surprise flow - a delivered candidate,
     no clarify."""
     store = _FakeStore(hit_artists=["Kino"])
     svc = _MetaSvcNeighbors(neighbors={"Kino": ["Molchat Doma"]})
@@ -683,13 +683,13 @@ async def test_valid_short_input_unaffected_by_nonsense_gate(
         assert out.candidates[0].video_id == "v1", desc
 
 
-# ════ 8. delivered-track exclusion + pick rotation (acceptance F5) ════
+# ════ 8. delivered-track exclusion + pick rotation ════
 
 @pytest.mark.asyncio
 async def test_recently_delivered_track_dropped(bothub_client, surprise_route, caplog):
-    """Acceptance F5: a candidate whose normalized title matches one of the
-    user's recently delivered best_titles (store.get_recent_best_titles,
-    last 20 by id desc) never delivers twice — the second «удиви» over the
+    """A candidate whose normalized title matches one of the user's
+    recently delivered best_titles (store.get_recent_best_titles,
+    last 20 by id desc) never delivers twice: the second «удиви» over the
     same cached pool serves the next track, with the delivered-cut log
     line."""
     store = _FakeStore(hit_artists=["Kino"],
@@ -721,9 +721,9 @@ async def test_recently_delivered_track_dropped(bothub_client, surprise_route, c
 @pytest.mark.asyncio
 async def test_pick_rotation_same_pool_reaches_different_tracks(
         bothub_client, surprise_route, caplog):
-    """Acceptance F5: the pick is a uniform random rotation among the top
+    """The pick is a uniform random rotation among the top
     verifier-passing candidates of the SAME deterministic order, not always
-    argmax — the same pool served twice can deliver two different tracks
+    argmax: the same pool served twice can deliver two different tracks
     (which also defeats the search-cache re-serve). Seed-controlled: the
     random source is patched to fixed indices, so both picks are asserted
     reachable and the test cannot flake."""
@@ -764,7 +764,7 @@ def test_rotation_pool_constant_small():
     assert 2 <= _ROTATION_POOL <= 5
 
 
-# ════ 9. the scope gate (acceptance F8) ════
+# ════ 9. the scope gate ════
 
 @pytest.mark.asyncio
 async def test_scope_gate_english_question_and_request():
@@ -803,7 +803,7 @@ async def test_scope_gate_regex_marker_set():
 
 @pytest.mark.asyncio
 async def test_nonsense_gate_still_fires_before_scope_gate(caplog):
-    """Ordering tripwire: «ппп» is garbage AND marker-less — the NONSENSE
+    """Ordering tripwire: «ппп» is garbage AND marker-less, so the NONSENSE
     gate must fire first (its own question and log line; the scope gate
     never logs)."""
     from services.llm_search import _CLARIFY_QUESTIONS

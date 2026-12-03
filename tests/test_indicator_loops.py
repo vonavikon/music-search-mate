@@ -1,10 +1,10 @@
 """Indicator loops (the "typing" / "uploading" chat action and the status pulse)
 must never outlive the handler that started them.
 
-Prod, 22-23.11: six _upload_action loops outlived _send_track (a raise before the
-first listed cancel) and sent upload_document every 4.5 s for a day and a half:
-Telegram flood control, about 4000 tracebacks a day, "uploading..." stuck in the
-chats. Every test here fails on the old code (a loop is found still pending)."""
+An _upload_action loop that outlives _send_track (a raise before the first
+listed cancel) sends upload_document every 4.5 s: Telegram flood control, and
+"uploading..." stuck in the chats. Every test here fails on the old code (a
+loop is found still pending)."""
 import asyncio
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -137,7 +137,7 @@ def test_tie_without_a_running_loop_is_a_noop():
 
 @pytest.mark.asyncio
 async def test_upload_loop_dies_with_send_track_when_it_raises(app, db_path):
-    """The 22.11 leak: an await before the first listed cancel raised."""
+    """An await before the first listed cancel raised."""
     args = _send_track_args(app)
     with _store_stubbed(), \
          patch("bot.handler._is_degraded",

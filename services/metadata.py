@@ -32,12 +32,12 @@ _TIMEOUT = httpx.Timeout(10.0, connect=5.0)
 
 
 async def _obs_ext(call: str, fn, *args):
-    """Волна 45-3: обёртка внешнего вызова для тех-метрик — время и исход
-    уходят в нейтральный хук observability.emit_external (подписчик
-    web/metrics.py; без веб-слоя — no-op). Поведение не меняет никак:
-    исключение проходит насквозь (исход 'error'), успех — 'ok'; методы,
-    глотающие сетевые ошибки внутри себя, честно считаются 'ok' (ответ
-    получен), их тайминги всё равно верны."""
+    """A wrapper of an external call for the technical metrics: the time and the
+    outcome go to the neutral hook observability.emit_external (the subscriber
+    is web/metrics.py; without the web layer it is a no-op). It changes no
+    behaviour: an exception passes through (the outcome 'error'), success is
+    'ok'; methods that swallow network errors inside themselves are honestly
+    counted as 'ok' (an answer was received), their timings are true anyway."""
     t0 = time.perf_counter()
     try:
         out = await fn(*args)
@@ -52,7 +52,7 @@ async def _obs_ext(call: str, fn, *args):
 _MB_BASE = "https://musicbrainz.org/ws/2"
 _MB_USER_AGENT = "music-search-mate/1.0 (github.com/vonavikon/music-search-mate)"
 # The artist-search gate: only a near-certain name match may feed the rels
-# lookup — a loose match would attribute somebody else's band memberships.
+# lookup - a loose match would attribute somebody else's band memberships.
 _MB_SEARCH_MIN_SCORE = 90
 
 
@@ -70,18 +70,19 @@ class MetaOut:
 
 
 def _slug(s: str) -> str:
-    """Нормализация для сравнения «левая часть сплита == канал»: нижний
-    регистр, только буквоцифры (латиница/кириллица), пробелы схлопнуты.
-    Сравнение глухо к $/#/пунктуации в именах артистов (V $ X V PRiNCE)."""
+    """Normalization for the comparison "the left part of the split == the
+    channel": lower case, letters and digits only (Latin/Cyrillic), spaces
+    collapsed. The comparison ignores $/#/punctuation in artist names
+    (V $ X V PRiNCE)."""
     return "".join(ch for ch in (s or "").lower() if ch.isalnum())
 
 
 def _clean_channel(ch: str) -> str:
     """Fallback artist from the channel name when yt-dlp gave no canonical
     one. Strips channel-title litter: '- Topic', 'Official', 'VEVO' and
-    bracketed '(Official)'. Волна 18 сайта (п.2): канал «Deep Purple
-    Official» уходил в Last.fm как есть -> artist.getinfo промах, карточка
-    без био/альбома/года; теперь суффиксы режутся до каскада."""
+    bracketed '(Official)' before the cascade: a channel like "Deep Purple
+    Official" sent as is misses in artist.getinfo and leaves the card
+    without bio/album/year."""
     if not ch:
         return "Unknown Artist"
     ch = re.sub(r"\s*[-–—]\s*topic\s*$", "", ch, flags=re.I)
@@ -101,7 +102,7 @@ def _year_from_date(d: str | None) -> str:
 
 # Clean a raw YouTube title down to canonical. Strips tails that carry upload
 # metadata rather than the track name: OST/soundtrack, feat./ft., remaster,
-# official video, lyrics, HD/4K, from a movie. Applied BEFORE Last.fm/iTunes —
+# official video, lyrics, HD/4K, from a movie. Applied BEFORE Last.fm/iTunes -
 # a clean title gives better recall (junk like "... (OST Taxi)" misses the exact
 # track). Only matched inside brackets/pipes: "by X" outside brackets can be part
 # of the name (DJ-scratch and such).
@@ -121,7 +122,7 @@ _PAREN_TRAILING = re.compile(r"\s*[\(\[\|]\s*[\)\]\|]\s*$")  # empty brackets le
 
 def _clean_raw_title(t: str) -> str:
     """raw YouTube title -> cleaned: strips noisy bracketed tails, empty brackets,
-    edge separators. Idempotent — a re-run doesn't change a clean title."""
+    edge separators. Idempotent - a re-run doesn't change a clean title."""
     t = _NOISE_STRIP.sub("", t or "")
     t = _PAREN_TRAILING.sub("", t)
     return t.strip(" -–—|")
@@ -138,7 +139,7 @@ _TAG_DENYLIST = {
 
 
 # iTunes pseudo-artists: if artistName is one of these, do NOT overwrite the
-# canonical artist — these are compilations/soundtracks; overwriting would yield
+# canonical artist - these are compilations/soundtracks; overwriting would yield
 # "Various Artists" instead of the real one.
 _GENERIC_ARTIST = {
     "various artists", "various", "various artist", "soundtrack",
@@ -148,7 +149,7 @@ _GENERIC_ARTIST = {
 }
 
 
-# Strip version suffixes BEFORE the iTunes artwork search — the case
+# Strip version suffixes BEFORE the iTunes artwork search - the case
 # "Diana Ross Upside Down (slowed reverb)": with the suffix iTunes matches foreign
 # slowed/nightcore compilations and the card gets a "strange" artwork.
 _STRIP_VERSION_RE = re.compile(
@@ -176,7 +177,7 @@ def _gate_track(lf_name: str, requested: str) -> str:
     match, or the requested name is a substring of the Last.fm name at length
     >= 8), otherwise keep the requested cleaned title. Protects against silently
     swapping the title for a foreign track. Short names (len < 8) are often
-    namesakes (Creep, Song) — exact match only, no contains."""
+    namesakes (Creep, Song) - exact match only, no contains."""
     lf_key = _tag_key(lf_name)
     req_key = _tag_key(requested)
     if not req_key or not lf_key:
@@ -185,7 +186,7 @@ def _gate_track(lf_name: str, requested: str) -> str:
         return lf_name
     if len(req_key) >= 8 and req_key in lf_key:
         return lf_name  # Last.fm refined it with a suffix (Album Version / feat.), the root matches
-    return requested  # names diverged — a foreign namesake track, don't substitute
+    return requested  # names diverged - a foreign namesake track, don't substitute
 
 
 _FEAT_RE = re.compile(r"\bfeat\.?\b|\bft\.?\b", re.I)
@@ -193,7 +194,7 @@ _FEAT_RE = re.compile(r"\bfeat\.?\b|\bft\.?\b", re.I)
 
 def _is_pseudo_artist(artist: str) -> bool:
     """Pseudo-artist for the artist-level fallback: a compilation/Various Artists
-    or a feat-aggregate ("A feat. B"). genre/bio are garbage for those — skip layer 2.5."""
+    or a feat-aggregate ("A feat. B"). genre/bio are garbage for those, so layer 2.5 is skipped."""
     key = _tag_key(artist)
     if not key or key in _GENERIC_ARTIST:
         return True
@@ -203,9 +204,9 @@ def _is_pseudo_artist(artist: str) -> bool:
 def _gate_artist(new_artist: str, requested: str) -> str:
     """Protect the canonical artist from substitution by a foreign artist (feat/&/
     short names). Overwrite only on closeness: exact match, or one name is a
-    substring of the other at length >= 8. Otherwise keep the requested one —
+    substring of the other at length >= 8. Otherwise keep the requested one -
     autocorrect or a namesake artist may have led it astray. Short names (len < 8)
-    are more often namesakes — exact only."""
+    are more often namesakes - exact only."""
     new_key = _tag_key(new_artist)
     req_key = _tag_key(requested)
     if not req_key or not new_key:
@@ -236,7 +237,7 @@ _ALBUM_EDITION_RE = re.compile(
 def _normalize_album(album: str) -> str:
     """Cut the edition tail off an album name ("The Wall (Deluxe Edition)"
     -> "The Wall"). For a clean tag and for scoring candidates from different
-    sources. Idempotent — a clean album is unchanged."""
+    sources. Idempotent - a clean album is unchanged."""
     a = (album or "").strip()
     if not a:
         return a
@@ -283,7 +284,7 @@ def _parse_tags(raw, artist: str = "") -> str:
 
 def _itunes_match(artist_key: str, track_key: str, res: dict) -> bool:
     """Match-gate for iTunes: confirms the result is the very track, not a popular
-    miss. artist — exact match (normalized), track — exact or contains at
+    miss. artist - exact match (normalized), track - exact or contains at
     sufficient length (the canonical name is shorter than the cleaned YouTube
     title), not tribute/cover/karaoke/instrumental. Without the gate iTunes
     substitutes metadata silently: it returns a popular partial-query match that
@@ -301,7 +302,7 @@ def _itunes_match(artist_key: str, track_key: str, res: dict) -> bool:
 def _titlecase_ru_en(s: str) -> str:
     """Careful title-case: capitalize every word except function words and words
     that already contain uppercase (acronyms/names untouched). Applied only to
-    strings that are entirely lowercase — a sign of a junk title."""
+    strings that are entirely lowercase - a sign of a junk title."""
     minor = {"of", "the", "a", "an", "and", "in", "on", "at", "to", "for",
              "feat", "ft", "vs", "или", "и", "на", "в", "с", "для"}
     out = []
@@ -315,7 +316,7 @@ def _titlecase_ru_en(s: str) -> str:
 
 def pretty_title(raw: str) -> str:
     """Clean YouTube junk from the displayed title when the canonical source didn't
-    confirm it (prod cases: "jerry lee lewis great balls of fire", "Chuck Berry,
+    confirm it (real cases: "jerry lee lewis great balls of fire", "Chuck Berry,
     Chuck Berry", trailing spaces): underscores/plus -> space, whitespace collapse,
     separator-tail trimming, comma-duplicate removal, title-case for all-lowercase
     strings."""
@@ -370,11 +371,12 @@ class _TTLCache:
             self._d.clear()
         self._d[key] = (time.time(), val)
 
-# (2026-11-27, О2) Временный сбой Last.fm на artist.getInfo: статус не 200,
-# кроме 404. Такой ответ кеш не принимает (сервис может ответить через час),
-# а наружу он отдаётся как обычный промах, None. Настоящий промах (404 или
-# error в теле ответа) кешируется на сутки как раньше. Ошибки сети и битый
-# JSON по-прежнему заканчиваются исключением и в кеш не попадают.
+# A temporary failure of Last.fm on artist.getInfo: a status other than 200,
+# except 404. Such an answer is not accepted by the cache (the service may
+# answer in an hour), and outside it is served as an ordinary miss, None.
+# A real miss (404 or an error in the body of the answer) is cached for a
+# day as before. Network errors and broken JSON still end with an exception
+# and do not get into the cache.
 _LASTFM_TRANSIENT = object()
 
 
@@ -394,7 +396,7 @@ class MetadataService:
         filtered by _is_pseudo_artist). Empty = no guess.
         The "Track by Artist" form splits with the same validation (case:
         "Freestate by Depeche Mode" -> the Dameonryan channel became the artist).
-        channel_artist (20.11, obscure-artists hygiene): when getInfo has
+        channel_artist (obscure-artists hygiene): when getInfo has
         never heard of the left part BUT it IS the cleaned channel name, the
         uploader confirms the identity -> accept the split without Last.fm
         (case: "V $ X V PRiNCE - Не интересно")."""
@@ -407,7 +409,7 @@ class MetadataService:
             left, right = m_by.group(2), m_by.group(1)  # "by" form: artist on the right
         else:
             return ""
-        # the right part must look like a track name, the left — no longer than a
+        # the right part must look like a track name, the left - no longer than a
         # typical artist (protection against "Top 100 - Track Name" splits)
         if not left or len(left) < 2 or len(left) > 40 or len(right) < 2:
             return ""
@@ -440,7 +442,7 @@ class MetadataService:
         # uploader channel stands in as the artist (e.g. "UKF Drum & Bass"). Take
         # the artist from the "X - Y" split ONLY when yt-dlp gave no Content ID
         # artist (the channel is unreliable), verified via artist.getInfo: exists
-        # and not a pseudo-artist. No substitution gate needed — we replace the
+        # and not a pseudo-artist. No substitution gate needed - we replace the
         # worse (channel) with a verified value, not the other way round.
         genre = bio = ""
         bio_about = ""
@@ -454,9 +456,9 @@ class MetadataService:
                 sources.append("title-split")
                 # hygiene: obscure artists have no Last.fm track row to
                 # canonicalize the title, so the "Artist - " prefix stays in
-                # the track (case 20.11: track="V $ X V PRiNCE - Не
-                # интересно") - strip it locally, the split already proved
-                # the prefix is the artist, not a part of the song name
+                # the track (case: track="V $ X V PRiNCE - Не интересно", "not
+                # interesting"): strip it locally, the split already proved the
+                # prefix is the artist, not a part of the song name
                 pref = artist + " - "
                 if track.startswith(pref):
                     track = track[len(pref):].strip() or track
@@ -505,12 +507,12 @@ class MetadataService:
             except Exception as e:
                 _log.debug("artist-level skipped: %s", str(e)[:100])
 
-        # --- layer 3: iTunes — artwork always + canonical fields behind a match-gate ---
+        # --- layer 3: iTunes - artwork always + canonical fields behind a match-gate ---
         # Without the gate iTunes substitutes metadata silently: it returns a popular
         # partial-query match that looks official but is foreign. gate = exact artist
         # + track match (normalized), not tribute/cover. Canonical fields take
         # priority over yt-dlp/Last.fm (iTunes label tagging is more precise), but
-        # only when confirmed. Artwork fallback to the yt-dlp thumbnail — at the
+        # only when confirmed. Artwork fallback to the yt-dlp thumbnail - at the
         # handler level.
         artwork_path = None
         artwork_url = ""
@@ -521,11 +523,11 @@ class MetadataService:
                 artwork_url = it.get("artwork_url") or ""
                 if it.get("track"):
                     track = it["track"]
-                    sources.append("itunes")  # gate passed — canonical fields confirmed
+                    sources.append("itunes")  # gate passed - canonical fields confirmed
                 elif artwork_path:
                     sources.append("art")     # artwork only (top-1 fallback), gate missed
                 # Overwrite the artist with the iTunes canonical only if it's not a
-                # pseudo-artist (Various Artists / Soundtrack) — otherwise we'd erase
+                # pseudo-artist (Various Artists / Soundtrack) - otherwise we'd erase
                 # the real performer.
                 if it.get("artist") and _tag_key(it["artist"]) not in _GENERIC_ARTIST:
                     artist = it["artist"]
@@ -538,7 +540,7 @@ class MetadataService:
         # Album candidate scoring: normalize and pick the best across sources.
         album = _pick_album(album_candidates)
 
-        # observability: the final cascade — which fields and from which layers.
+        # observability: the final cascade - which fields and from which layers.
         _log.info(
             "meta %s | artist=%s track=%s album=%s year=%s genre=%s art=%s | %s",
             video_id, artist[:30], track[:40], (album or "-")[:25], year or "-",
@@ -601,7 +603,7 @@ class MetadataService:
         # only from yt-dlp release_date (layer 1, Content ID). summary - a valid
         # source for bio.
         if isinstance(wiki, dict) and wiki.get("summary"):
-            # summary ends with an <a href=...> link attribute — cut it off
+            # summary ends with an <a href=...> link attribute - cut it off
             out["bio"] = wiki["summary"].split("<a")[0].strip()
         genre = _parse_tags(td.get("toptags", {}).get("tag"), artist)
         if genre:
@@ -644,7 +646,7 @@ class MetadataService:
         in the artist name, and the normalized name improves layer 3 (iTunes
         artwork) and toptags. None on a complete miss. Similar artists are
         fetched separately via similar_artists() (sonic mode).
-        (2026-11-27, O2) A temporary failure (any non-200 but 404) answers
+        A temporary failure (any non-200 but 404) answers
         None as well, but is NOT cached: an hour later Last.fm may answer.
         Only a real miss (404, or an error in the body) is cached for a day."""
         key = ("artistgetinfo", (artist or "").strip().lower())
@@ -653,8 +655,8 @@ class MetadataService:
             return cached
         result = await _obs_ext("lastfm", self._artist_getinfo_uncached, artist)
         if result is _LASTFM_TRANSIENT:
-            # (2026-11-27, О2) Временный сбой в кеш не попадает: следующий
-            # поиск спросит Last.fm заново. Наружу это обычный промах, None.
+            # A temporary failure does not get into the cache: the next
+            # search asks Last.fm again. Outside it is an ordinary miss, None.
             _log.debug("artist.getInfo %r: temporary failure, not cached", artist)
             return None
         self._cache.put(key, result)
@@ -672,8 +674,8 @@ class MetadataService:
             },
         )
         if r.status_code != 200:
-            # 404 значит, что исполнителя с таким именем нет: это промах, он
-            # кешируется. Любой другой код (429, 5xx) это временный сбой.
+            # 404 means there is no artist with that name: it is a miss, it is
+            # cached. Any other code (429, 5xx) is a temporary failure.
             return None if r.status_code == 404 else _LASTFM_TRANSIENT
         data = r.json()
         ad = data.get("artist") or {}
@@ -685,10 +687,10 @@ class MetadataService:
         bio_obj = ad.get("bio") or {}
         if isinstance(bio_obj, dict) and bio_obj.get("summary"):
             out["bio"] = bio_obj["summary"].split("<a")[0].strip()
-        # (2026-11-27, «valentino») Число слушателей (stats.listeners, Last.fm
-        # присылает его строкой) едет в том же кешируемом ответе: по нему поиск
-        # решает, всемирно известен ли исполнитель. Строка без числа или
-        # мусор вместо stats оставляют поле пустым, это честный «не знаем».
+        # The number of listeners (stats.listeners, Last.fm sends it as a
+        # string) travels in the same cached answer: by it the search decides
+        # whether the artist is known worldwide. A string without a number or
+        # garbage instead of stats leave the field empty: an honest "we do not know".
         stats = ad.get("stats") or {}
         if isinstance(stats, dict) and stats.get("listeners"):
             try:
@@ -698,10 +700,10 @@ class MetadataService:
         return out or None
 
     async def artist_listeners(self, artist: str) -> int | None:
-        """Слушатели исполнителя по Last.fm (artist.getInfo, stats.listeners):
-        мера известности. Тот же кеш на сутки, что и у остального artist.getInfo,
-        поэтому повторное имя не ходит в сеть. None, когда числа нет: нет
-        ключа, пустое имя, промах, сбой сети или поле не прислано."""
+        """The listeners of the artist by Last.fm (artist.getInfo, stats.listeners):
+        a measure of fame. The same cache for a day as the rest of artist.getInfo,
+        so a repeated name does not go to the network. None when there is no
+        number: no key, an empty name, a miss, a network failure or the field is not sent."""
         name = (artist or "").strip()
         if not self._lastfm_key or not name:
             return None
@@ -755,7 +757,7 @@ class MetadataService:
     async def track_search(self, track: str, limit: int = 8) -> list[dict]:
         """track.search: an empirical resolve of a track NAME into real artists.
         The key similar-mode case: the user names a track plus non-music context
-        ("Jennifer Connelly the night has a thousand eyes") — LLM#1 puts the
+        ("Jennifer Connelly the night has a thousand eyes") - LLM#1 puts the
         actress into reference.artist and getSimilar silently returns nothing for
         her. track.search by name returns the track's real artists with listeners.
         [{artist, listeners}] sorted by listeners descending; [] on a miss/without
@@ -804,12 +806,11 @@ class MetadataService:
             return []
 
     async def album_tracks(self, artist: str, album: str) -> list[dict]:
-        """В.25, п.11а владельца (тыльная сторона обложки сайта):
-        album.getInfo — треклист альбома [{rank, name, duration}] в порядке
-        пластинки (rank из @attr.rank Last.fm, иначе порядковый номер;
-        duration — секунды или None, когда Last.fm её не знает). [] на
-        промах/без ключа; ответ кешируется на сутки тем же _TTLCache —
-        повторные карточки того же альбома не ходят в Last.fm."""
+        """album.getInfo: the tracklist of the album [{rank, name, duration}] in the
+        order of the record (rank from the @attr.rank of Last.fm, else the
+        ordinal number; duration is seconds or None when Last.fm does not know
+        it). [] on a miss / without a key; the answer is cached for a day by
+        the same _TTLCache: repeated cards of the same album do not go to Last.fm."""
         if not self._lastfm_key or not (artist or "").strip() \
                 or not (album or "").strip():
             return []
@@ -840,7 +841,7 @@ class MetadataService:
             if "error" in data:
                 return []
             tracks = data.get("album", {}).get("tracks", {}).get("track") or []
-            if isinstance(tracks, dict):  # ответ из одного трека
+            if isinstance(tracks, dict):  # an answer of one track
                 tracks = [tracks]
             out = []
             for i, t in enumerate(tracks, 1):
@@ -849,7 +850,7 @@ class MetadataService:
                 name = (t.get("name") or "").strip()
                 if not name:
                     continue
-                rank = i  # @attr.rank — номер трека в альбоме; иначе порядок ответа
+                rank = i  # @attr.rank is the number of the track in the album; else the order of the answer
                 try:
                     attr_rank = int((t.get("@attr") or {}).get("rank") or 0)
                     if attr_rank > 0:
@@ -868,7 +869,7 @@ class MetadataService:
             return []
 
     async def tag_top_tracks(self, tag: str, limit: int = 6) -> list[dict]:
-        """tag.gettoptracks: the empirical pool for intent=mood — the real
+        """tag.gettoptracks: the empirical pool for intent=mood - the real
         tracks a Last.fm community tag stands for ("running", "sad"), instead
         of pure LLM guesses. [{artist, track, listeners}] in the tag-chart
         rank order; [] on a miss/without a key. The response is cached for a
@@ -931,7 +932,7 @@ class MetadataService:
         {"Depeche Mode"}), not a discovery. Two HTTP calls per uncached name
         (artist search by name -> artist-rels by mbid); empty set on any
         miss, mismatch or outage (fail-soft: the caller proceeds without the
-        check). The result is cached for a day — band memberships are stable,
+        check). The result is cached for a day - band memberships are stable,
         and repeat «удиви» runs re-probe the same neighbors."""
         name = (artist or "").strip()
         if not name:
@@ -966,7 +967,7 @@ class MetadataService:
             mbid = (matches[0].get("id") or "").strip() if score >= _MB_SEARCH_MIN_SCORE else ""
             if not mbid:
                 return set()
-            # 2) the rels lookup: only "member of band" forward relations —
+            # 2) the rels lookup: only "member of band" forward relations -
             # the other relation types (parent, founder, support...) are not
             # band membership.
             r2 = await self._http.get(
@@ -992,7 +993,7 @@ class MetadataService:
             return set()
 
     async def refetch_artwork(self, artist: str, track: str, video_id: str = "") -> str:
-        """Artwork only, by the canonical artist/track pair — for cache hits of old
+        """Artwork only, by the canonical artist/track pair - for cache hits of old
         file_cache records (created before artwork_url existed, it's empty).
         Returns the artwork URL or ""."""
         try:
@@ -1008,7 +1009,7 @@ class MetadataService:
         year}; canonical fields are empty if the gate didn't pass (then artwork
         only, metadata is not substituted). limit=5: the gate checks several
         results, the popular-but-wrong top-1 is often lower."""
-        track = _strip_versions(track) or track  # no version suffixes — no garbage matches
+        track = _strip_versions(track) or track  # no version suffixes - no garbage matches
         r = await self._http.get(
             "https://itunes.apple.com/search",
             params={"term": f"{artist} {track}", "entity": "song", "limit": 5},
@@ -1029,7 +1030,7 @@ class MetadataService:
         if art_hires:
             out["artwork_url"] = art_hires  # URL for send_photo directly
             out["artwork_path"] = await self._download_image(art_hires, f"{video_id}_art.jpg")
-        if canonical:  # gate passed — canonical fields confirmed, overwrite
+        if canonical:  # gate passed - canonical fields confirmed, overwrite
             out["track"] = (canonical.get("trackName") or "").strip()
             out["artist"] = (canonical.get("artistName") or "").strip()
             out["album"] = (canonical.get("collectionName") or "").strip()

@@ -554,7 +554,7 @@ class _MetaCache:
                             url: str) -> Path | None:
         """Download url as artwork for (artist, album) into artstore/.
 
-        A artwork_path hit returns immediately (no download). The payload
+        An artwork_path hit returns immediately (no download). The payload
         must be a JPEG (ff d8 ff) of at most 250 KB; the file lands at
         artstore/{sha1(url)[:16]}.jpg and is indexed in art_index. After
         the write the combined db+artstore ceiling is enforced. Any

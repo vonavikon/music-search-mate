@@ -1,32 +1,31 @@
-"""Tests for the FromSourcePipeline (Stage 3a of the pipeline refactor).
+"""Tests for the FromSourcePipeline.
 
 Contract under test:
-  - behavior-preserving move from LegacyPipeline.run: the sonar-ground block
-    (gated on bothub.sonar_enabled) asks the same web-grounded question,
-    inserts the resolved concrete "{artist} - {track}" as the FIRST search
-    phrase with the _ref_key dedup guard, and the flow ranks under
-    SYSTEM_RANK_FROM_SOURCE with SearchOut.intent == "from_source";
-  - analog chain (the Stage 3 hybrid «похожее на трек из фильма»): an analog
-    marker in the description plus a sonar hit switch the search into a
-    similar-mode REFERENCE search — getSimilar neighbors lead discovery (the
-    reference self-excluded), the reference itself is banned from the best
-    even when the LLM ranks it first, the LLM#2 rank call receives
-    SYSTEM_RANK_SIMILAR, and SearchOut.intent STILL reports "from_source";
+  - sonar-ground block (gated on bothub.sonar_enabled): it asks the same
+    web-grounded question, inserts the resolved concrete "{artist} - {track}"
+    as the FIRST search phrase with the _ref_key dedup guard, and the flow
+    ranks under SYSTEM_RANK_FROM_SOURCE with SearchOut.intent == "from_source";
+  - analog chain (the hybrid «похожее на трек из фильма», RU: "something
+    similar to the track from the film"): an analog marker in the description
+    plus a sonar hit switch the search into a similar-mode REFERENCE search.
+    getSimilar neighbors lead discovery (the reference self-excluded), the
+    reference itself is banned from the best even when the LLM ranks it
+    first, the LLM#2 rank call receives SYSTEM_RANK_SIMILAR, and
+    SearchOut.intent STILL reports "from_source";
   - marker + sonar miss: the plain from_source flow, unchanged;
   - sonar disabled: no sonar call at all, even with a marker;
   - the analog-marker regex: RU+EN markers match, plain from_source
     phrasings and markers glued into longer Russian words do not;
-  - scene-clip demotion (live-test F4): a Film & Animation scene clip or a
-    scene-worded title deterministically sinks below the OST track whatever
-    the LLM scores say, with the cat=film marker surfaced to the ranker;
-    the analog chain (similar mode) and other intents are untouched;
+  - scene-clip demotion: a Film & Animation scene clip or a scene-worded
+    title deterministically sinks below the OST track whatever the LLM
+    scores say, with the cat=film marker surfaced to the ranker; the analog
+    chain (similar mode) and other intents are untouched;
   - stateless shared instance.
 
 ROUTING: services/pipelines/__init__.py maps "from_source" to
-FromSourcePipeline (wired together with deleting the duplicate
-sonar block from LegacyPipeline.run); the route() contract lives in
-tests/test_pipelines.py. These tests run the pipeline DIRECTLY against a
-PipelineContext, the exact object route() hands it in production.
+FromSourcePipeline; the route() contract lives in tests/test_pipelines.py.
+These tests run the pipeline DIRECTLY against a PipelineContext, the exact
+object route() hands it in production.
 
 Mocking follows tests/test_similar_pipeline.py: BothubClient.chat_json
 patched on the bothub_client fixture (already-parsed dicts, dispatched by
@@ -61,7 +60,7 @@ pytestmark = pytest.mark.usefixtures("no_ytdlp_network")
 # ════ helpers (canned fixtures, the similar-test patterns) ════
 
 def _extract_json(intent="from_source", queries=None):
-    """LLM#1 extract — a fake parsed dict (from_source flavor)."""
+    """LLM#1 extract: a fake parsed dict (from_source flavor)."""
     return {
         "intro": "Ищем: трек из фильма или рекламы.",
         "intent": intent,
@@ -75,7 +74,7 @@ def _extract_json(intent="from_source", queries=None):
 
 
 def _rank_json(ranked=None, best_index=0, confidence="high"):
-    """LLM#2 rank — a fake parsed dict; `ranked` overrides the canned scores."""
+    """LLM#2 rank: a fake parsed dict; `ranked` overrides the canned scores."""
     if ranked is None:
         ranked = [
             {"video_id": "v1", "score": 0.95, "rationale": "Тот самый трек."},
@@ -124,14 +123,13 @@ class _MetaSvc:
 async def _run(bothub_client, description, extract, entries, rank=None,
                sonar=None, metadata_svc=None, pipeline=None, store=None):
     """Run a pipeline DIRECTLY on a PipelineContext (default:
-    FromSourcePipeline — the registry is not wired for from_source yet, see
-    the routing note). Returns (SearchOut, captured); captured holds
-    (gen_name, system) per chat_json call, the sonar question, the discovery
-    queries and the llm-rank input message. Any generation other than
-    sonar-ground / llm-rank fails the test (the pipeline runs the tail
-    only; LLM#1 belongs to the search head). store is the source-fact cache
-    injection (None = the pre-cache flow, the surprise-pipeline ctx.store
-    contract)."""
+    FromSourcePipeline, see the routing note). Returns (SearchOut, captured);
+    captured holds (gen_name, system) per chat_json call, the sonar question,
+    the discovery queries and the llm-rank input message. Any generation
+    other than sonar-ground / llm-rank fails the test (the pipeline runs the
+    tail only; LLM#1 belongs to the search head). store is the source-fact
+    cache injection (None = the flow without the cache; the ctx.store
+    contract of the surprise pipeline)."""
     captured = {}
 
     async def fake_chat(system, user, max_tokens=None, trace=None,
@@ -183,7 +181,7 @@ def _ref_entries():
 
 
 def _ref_tops_rank():
-    """LLM#2 ranks the REFERENCE UPLOAD first — only the deterministic ban
+    """LLM#2 ranks the REFERENCE UPLOAD first: only the deterministic ban
     can keep it from winning (the point of the analog-chain test)."""
     return _rank_json(ranked=[
         {"video_id": "r1", "score": 0.98, "rationale": "Сам описанный трек."},
@@ -192,7 +190,7 @@ def _ref_tops_rank():
     ], best_index=0)
 
 
-# ════ 1. behavior-preserving move (no analog marker) ════
+# ════ 1. plain flow without an analog marker ════
 
 @pytest.mark.asyncio
 async def test_e2e_sonar_concrete_first_and_from_source_prompt(bothub_client):
@@ -216,8 +214,8 @@ async def test_e2e_sonar_concrete_first_and_from_source_prompt(bothub_client):
                "track": "(I've Had) The Time of My Life", "sure": True},
         metadata_svc=svc)
 
-    # the sonar question is unchanged by the move (plus the wave-3c
-    # transliteration hint for source names)
+    # the standard sonar question with the transliteration hint for
+    # source names
     assert captured["sonar_q"] == ("Пользователь ищет музыку: "
                                    "'песня из рекламы Carlsberg'. "
                                    "Какой это трек (артист и название)? "
@@ -245,7 +243,7 @@ async def test_e2e_sonar_concrete_first_and_from_source_prompt(bothub_client):
 
 @pytest.mark.asyncio
 async def test_analog_chain_similar_mode_reference_banned(bothub_client):
-    """The prod case end to end: marker + sonar hit -> the getSimilar
+    """The recorded case end to end: marker + sonar hit -> the getSimilar
     neighbors lead discovery (the reference self-excluded), the reference
     upload is banned from the best EVEN THOUGH LLM#2 ranked it first, the
     rank call receives SYSTEM_RANK_SIMILAR, and SearchOut.intent stays
@@ -258,7 +256,7 @@ async def test_analog_chain_similar_mode_reference_banned(bothub_client):
         bothub_client, _PROD_DESCRIPTION, _extract_json(), _ref_entries(),
         rank=_ref_tops_rank(), sonar=_SONAR_HIT, metadata_svc=svc)
 
-    # getSimilar on the sonar-resolved (canonical) artist — no track_search
+    # getSimilar on the sonar-resolved (canonical) artist, no track_search
     assert svc.calls == [("getSimilar", "Ref Band")]
     # neighbors lead discovery, the reference self-excluded, the concrete
     # sonar phrase and the LLM queries follow
@@ -283,7 +281,7 @@ async def test_analog_chain_similar_mode_reference_banned(bothub_client):
 @pytest.mark.asyncio
 async def test_analog_chain_without_metadata_svc(bothub_client):
     """The chain with no metadata service: no neighbors to prepend (the
-    concrete sonar phrase leads), but the similar-mode contract still holds —
+    concrete sonar phrase leads), but the similar-mode contract still holds:
     SIMILAR prompt and the reference ban from ref_resolved alone."""
     bothub_client._sonar_model = "sonar"
 
@@ -301,7 +299,7 @@ async def test_analog_chain_without_metadata_svc(bothub_client):
 @pytest.mark.asyncio
 async def test_analog_marker_sonar_miss_keeps_plain_flow(bothub_client):
     """Marker present but the sonar ground misses (sure=false): the plain
-    from_source flow — LLM queries search as-is, FROM_SOURCE prompt, no
+    from_source flow: LLM queries search as-is, FROM_SOURCE prompt, no
     getSimilar, no reference populated."""
     bothub_client._sonar_model = "sonar"
     svc = _MetaSvc()
@@ -322,7 +320,7 @@ async def test_analog_marker_sonar_miss_keeps_plain_flow(bothub_client):
 
 @pytest.mark.asyncio
 async def test_sonar_disabled_no_sonar_call_even_with_marker(bothub_client):
-    """The layer is off (empty sonar model): not a single sonar call — the
+    """The layer is off (empty sonar model): not a single sonar call: the
     marker alone never fires the chain (no resolution to chain from)."""
     assert not bothub_client.sonar_enabled
     extract = _extract_json(queries=["magasskao song"])
@@ -340,7 +338,7 @@ async def test_sonar_disabled_no_sonar_call_even_with_marker(bothub_client):
 # ════ 3. the analog-marker regex ════
 
 @pytest.mark.parametrize("text", [
-    _PROD_DESCRIPTION,                       # the prod case itself
+    _PROD_DESCRIPTION,                       # the recorded case itself
     "Хочу похожее на трек из фильма Такси",
     "похож на тему из Пиратов Карибского моря",   # the bare short form
     "что-нибудь напоминающее музыку из сериала Друзья",
@@ -360,7 +358,7 @@ def test_analog_marker_matches(text):
     "трек из фильма Побег из Шоушенка",
     "музыка из игры Doom",
     "неаналог чего-либо",                     # glued into a longer RU word
-    "саундтрек похожего духа",                # no «на» after похож\w*
+    "саундтрек похожего духа",                # no «на» (RU: "to") after the «похож\w*» stem
 ])
 def test_analog_marker_no_false_positive(text):
     """Plain from_source phrasings and boundary-violating near-misses do
@@ -380,17 +378,17 @@ def test_from_source_pipeline_is_stateless():
     assert not mutable, "the pipeline must hold no mutable instance state"
 
 
-# ════ 5. scene-clip demotion (live-test F4, 2026-11-05) ════
-# «музыка из погони такси 2»: the Film & Animation scene clip "Taxi 2
-# (La course)" took llm-rank 0.95 over the OST track at 0.85 — the
-# deterministic demotion must beat that LLM gap.
+# ════ 5. scene-clip demotion ════
+# For «музыка из погони такси 2» (RU: "music from the Taxi 2 chase") the
+# Film & Animation scene clip "Taxi 2 (La course)" takes llm-rank 0.95 over
+# the OST track at 0.85: the deterministic demotion must beat that LLM gap.
 
 _SCENE_CLIP_ID = "r8h7EIUaIFw"   # the live video id of the scene clip
 _OST_ID = "ostvid1"
 
 
 def _live_entries():
-    """The live F4 pool: the scene clip plus the real OST track (and a
+    """The pool of the case: the scene clip plus the real OST track (and a
     filler so the card has a tail)."""
     return [
         {"video_id": _SCENE_CLIP_ID, "title": "Taxi 2 (La course)",
@@ -404,8 +402,8 @@ def _live_entries():
 
 
 def _live_rank():
-    """LLM#2 ranks the scene clip FIRST (the live failure: exact title match
-    beat the official OST track)."""
+    """LLM#2 ranks the scene clip FIRST (an exact title match over the
+    official OST track)."""
     return _rank_json(ranked=[
         {"video_id": _SCENE_CLIP_ID, "score": 0.95,
          "rationale": "Точное совпадение названия фильма."},
@@ -416,9 +414,9 @@ def _live_rank():
 
 
 def _film_enrich(url):
-    """The enrich pass for the live pool: the scene clip is categorized
-    Film & Animation, the OST uploads Music (existing data — the category
-    part of the fix adds no new yt-dlp calls)."""
+    """The enrich pass for this pool: the scene clip is categorized Film &
+    Animation, the OST uploads Music (the category signal needs no new
+    yt-dlp call)."""
     if _SCENE_CLIP_ID in url:
         return {"categories": ["Film & Animation"]}
     if _OST_ID in url:
@@ -428,10 +426,9 @@ def _film_enrich(url):
 
 @pytest.mark.asyncio
 async def test_live_case_scene_clip_demoted_below_ost(bothub_client):
-    """The live case shape: clip 0.95 vs OST 0.85 -> final best = the OST.
-    The scene clip sinks to the tail, its match_score takes the scene-clip
-    penalty, and the ranker's input carried the cat=film marker (the signal
-    the LLM was missing)."""
+    """Clip 0.95 vs OST 0.85 -> final best = the OST. The scene clip sinks to
+    the tail, its match_score takes the scene-clip penalty, and the ranker's
+    input carries the cat=film marker (the signal the title match lacks)."""
     assert not bothub_client.sonar_enabled  # plain flow, no sonar call
 
     with patch("services.search._extract_info_no_dl", side_effect=_film_enrich):
@@ -452,10 +449,11 @@ async def test_live_case_scene_clip_demoted_below_ost(bothub_client):
 
 @pytest.mark.asyncio
 async def test_scene_title_words_demoted_without_category(bothub_client):
-    """The title-regex path alone (enrich gave no category — the flat search
+    """The title-regex path alone (enrich gave no category: the flat search
     output has none): a RU scene word in the title demotes even when the
-    category signal is absent. «фрагмент» is deliberately NOT in _NOISE_RE,
-    so this isolates the new signal from the [noise?] machinery."""
+    category signal is absent. «фрагмент» (RU: "fragment") is deliberately
+    NOT in _NOISE_RE, so this isolates the scene signal from the [noise?]
+    machinery."""
     entries = [
         {"video_id": "frag1", "title": "Такси 2 фрагмент погони",
          "channel": "Taxi Channel", "duration": 200, "views": 1500000},
@@ -479,7 +477,7 @@ async def test_scene_title_words_demoted_without_category(bothub_client):
 @pytest.mark.asyncio
 async def test_scene_clip_all_clean_pool_unchanged(bothub_client):
     """A pool with no scene signal (the normal case): order and best are
-    exactly the LLM's — the demotion is a no-op."""
+    exactly the LLM's: the demotion is a no-op."""
     out, _ = await _run(bothub_client, "песня из рекламы Carlsberg",
                         _extract_json(), _yt_entries())
 
@@ -491,8 +489,8 @@ async def test_scene_clip_all_clean_pool_unchanged(bothub_client):
 @pytest.mark.asyncio
 async def test_analog_chain_skips_scene_clip_demotion(bothub_client):
     """The analog chain ranks in SIMILAR mode: a scene-titled neighbor keeps
-    the LLM's top spot — the from_source demotion must not leak into the
-    chain (F4 scope is the plain flow)."""
+    the LLM's top spot. The from_source demotion must not leak into the
+    chain (its scope is the plain flow)."""
     bothub_client._sonar_model = "sonar"
     svc = _MetaSvc(neighbors=["Neighbor One", "Neighbor Two", "Ref Band"])
     entries = [
@@ -521,8 +519,8 @@ async def test_analog_chain_skips_scene_clip_demotion(bothub_client):
 @pytest.mark.asyncio
 async def test_this_track_scene_title_not_demoted(bothub_client):
     """Other intents untouched: under this_track a scene-titled candidate
-    keeps today's behavior — no tail-drop, no scene-clip penalty (the
-    demotion lives in the from_source tail alone)."""
+    gets no tail-drop and no scene-clip penalty (the demotion lives in the
+    from_source tail alone)."""
     from services.pipelines.this_track import ThisTrackPipeline
 
     extract = {
@@ -555,7 +553,7 @@ async def test_this_track_scene_title_not_demoted(bothub_client):
 # ════ 6. the scene-clip title regex ════
 # _SCENE_CLIP_RE (RU+EN) keys the deterministic demotion: it must catch
 # scene/excerpt/fragment wordings and stay silent on real track titles
-# (the film/scene NAME alone — "La course" — is deliberately not a signal).
+# (the film/scene NAME alone, "La course", is deliberately not a signal).
 
 @pytest.mark.parametrize("title", [
     "Такси 2 - Сцена погони",
@@ -593,7 +591,7 @@ def test_scene_clip_title_no_false_positive(title):
 
 def test_film_category_normalized_match():
     """The category signal matches Film & Animation across spacing/case, and
-    only it — Music and the _NON_MUSIC_CATEGORIES set do not count."""
+    only it: Music and the _NON_MUSIC_CATEGORIES set do not count."""
     assert _is_film_category(["Film & Animation"])
     assert _is_film_category(["film  &  animation"])
     assert _is_film_category(["Music", "Film & Animation"])
@@ -603,20 +601,20 @@ def test_film_category_normalized_match():
     assert not _is_film_category([])
 
 
-# ════ 7. source-fact cache (improvement B4, research card П3) ════
-# Sonar grounding has run-to-run variance (the Stellaris-organ case): the
-# first successful grounding is persisted as a fact, identical later queries
-# reuse it and skip the sonar call. Key = ("src", normalize(description),
-# "src") inside the shared facts table; TTL = FACT_TTL (30 days, applied by
-# get_fact itself). The cache rides ctx.store (the injection point the
-# surprise pipeline established); None = the pre-cache flow.
+# ════ 7. source-fact cache ════
+# Sonar grounding has run-to-run variance: the first successful grounding is
+# persisted as a fact, identical later queries reuse it and skip the sonar
+# call. Key = ("src", normalize(description), "src") inside the shared facts
+# table; TTL = FACT_TTL (30 days, applied by get_fact itself). The cache
+# rides ctx.store (the injection point the surprise pipeline uses too);
+# None = the flow without the cache.
 
 
 class _StoreStub:
     """The ctx.store contract the cache needs (the services.store module's
     get_fact/save_fact signatures), recording calls. cached is the raw fact
     string get_fact returns (None = miss); read_error/write_error make the
-    corresponding op raise — the cache must degrade, never break search."""
+    corresponding op raise: the cache must degrade, never break search."""
 
     def __init__(self, cached=None, read_error=None, write_error=None):
         self._cached = cached
@@ -645,7 +643,7 @@ def _cached_payload(artist="Ref Band", track="Source Song"):
 def test_source_fact_key_normalized_and_bounded():
     """The key is the full description through fuzzy.normalize: case,
     punctuation and whitespace fold (the same text always hits), an empty or
-    over-cap text is a stop-signal ("") — no cache at all."""
+    over-cap text is a stop-signal (""): no cache at all."""
     assert _source_fact_key("Песня из рекламы Carlsberg!") == \
         _source_fact_key("  песня  ИЗ рекламы   carlsberg ")
     assert _source_fact_key("Песня из рекламы Carlsberg!") == \
@@ -673,7 +671,7 @@ async def test_source_fact_cache_hit_skips_sonar(bothub_client):
 
     # one read under the namespace tuple, key = normalized description
     assert store.get_calls == [("src", "песня из рекламы carlsberg", "src")]
-    # NO sonar call — the cache answered before it
+    # NO sonar call: the cache answered before it
     assert [g for g, _ in captured["calls"]] == ["llm-rank"]
     # the cached track leads discovery, the LLM queries follow
     assert captured["queries"][0] == _CONCRETE
@@ -689,7 +687,7 @@ async def test_source_fact_cache_hit_skips_sonar(bothub_client):
 @pytest.mark.asyncio
 async def test_source_fact_cache_miss_sonar_hit_saves_fact(bothub_client):
     """Miss + sonar hit: the resolved {artist, track} is saved once under the
-    namespace key as a JSON payload (stripped fields — exactly the concrete
+    namespace key as a JSON payload (stripped fields, exactly the concrete
     phrase the search used), so the next identical query deterministically
     hits."""
     bothub_client._sonar_model = "sonar"
@@ -714,7 +712,7 @@ async def test_source_fact_cache_miss_sonar_hit_saves_fact(bothub_client):
 @pytest.mark.asyncio
 async def test_source_fact_cache_miss_sonar_miss_nothing_saved(bothub_client):
     """Miss + sonar miss (sure=false): the flow is the plain from_source
-    search and NOTHING enters the cache — an unsure answer must not pin a
+    search and NOTHING enters the cache: an unsure answer must not pin a
     wrong track for 30 days."""
     bothub_client._sonar_model = "sonar"
     store = _StoreStub(cached=None)
@@ -732,8 +730,8 @@ async def test_source_fact_cache_miss_sonar_miss_nothing_saved(bothub_client):
 
 @pytest.mark.asyncio
 async def test_source_fact_cache_errors_degrade_to_sonar(bothub_client):
-    """A cache that raises on read AND write: normal flow — sonar grounds,
-    the concrete phrase leads, ranking delivers. The cache never breaks the
+    """A cache that raises on read AND write: normal flow: sonar grounds, the
+    concrete phrase leads, ranking delivers. The cache never breaks the
     search."""
     bothub_client._sonar_model = "sonar"
     store = _StoreStub(cached=None, read_error=RuntimeError("db locked"),
@@ -754,7 +752,7 @@ async def test_source_fact_cache_errors_degrade_to_sonar(bothub_client):
 async def test_source_fact_cache_corrupt_payload_is_a_miss(bothub_client):
     """A corrupt/partial stored row (not JSON, or missing a side) counts as
     a miss: sonar grounds fresh and the successful answer overwrites the
-    dead row — the cache self-heals."""
+    dead row: the cache self-heals."""
     bothub_client._sonar_model = "sonar"
     store = _StoreStub(cached="не JSON вообще")
 
@@ -797,9 +795,8 @@ async def test_analog_chain_after_cache_hit(bothub_client):
     assert out.reference["track"] == "Source Song"
 
 
-# ════ Hard-case escalation (live 06.11 «Iron Man 2»: both dev and prod stuck
-# on a rejected score cue — a plain sonar re-ask returned the SAME cue and
-# the pool drifted to the famous soundtrack) ═══
+# ════ hard-case escalation: a rejected score cue returned again by a plain
+# sonar re-ask, with the pool drifting to the famous soundtrack ═══
 
 from services.pipelines.from_source import _DETAILS_QUESTION
 
@@ -841,7 +838,7 @@ _IM2_REJECTED = ["Iron Man 2 Soundtrack [John Debney - New Element / Particle Ac
 
 @pytest.mark.asyncio
 async def test_first_restart_asks_sonar_for_a_different_track(bothub_client):
-    """streak=2 (the first miss-streak restart): the sonar QUESTION changes —
+    """streak=2 (the first miss-streak restart): the sonar QUESTION changes:
     it names the rejected candidates and demands a DIFFERENT track; the
     answer becomes the first discovery query."""
     bothub_client._sonar_model = "sonar"
@@ -858,7 +855,7 @@ async def test_first_restart_asks_sonar_for_a_different_track(bothub_client):
 
 @pytest.mark.asyncio
 async def test_second_restart_asks_the_user_for_details(bothub_client):
-    """streak=4 (the second restart): no sonar, no search, no rank — the bot
+    """streak=4 (the second restart): no sonar, no search, no rank: the bot
     honestly asks the user for details instead of a third guess."""
     bothub_client._sonar_model = "sonar"
     out, captured = await _run_escalated(
@@ -871,7 +868,7 @@ async def test_second_restart_asks_the_user_for_details(bothub_client):
 
 @pytest.mark.asyncio
 async def test_no_restart_keeps_the_standard_cached_question(bothub_client):
-    """streak=0: the ladder base is byte-identical — the standard cached
+    """streak=0: the ladder base is byte-identical: the standard cached
     ground question, no escalated wording."""
     bothub_client._sonar_model = "sonar"
     _, captured = await _run_escalated(
@@ -883,9 +880,9 @@ async def test_no_restart_keeps_the_standard_cached_question(bothub_client):
 
 @pytest.mark.asyncio
 async def test_second_restart_detected_by_desc_blocks(bothub_client):
-    """The durable restart counter is the «Не то:» block count in the
-    description (the handler's streak resets on every restart, so the
-    second restart carries streak=2 again — the ladder must still fire)."""
+    """The durable restart counter is the «Не то:» (RU: "Not it:") block count
+    in the description (the handler's streak resets on every restart, so the
+    second restart carries streak=2 again: the ladder must still fire)."""
     bothub_client._sonar_model = "sonar"
     desc2 = (_IM2_DESC + "\nНе то: AC/DC - Shoot To Thrill; Iron Man 2 Soundtrack"
              + "\nНе то: John Debney - New Element / Particle Accelerator")
@@ -899,8 +896,8 @@ async def test_second_restart_detected_by_desc_blocks(bothub_client):
 
 @pytest.mark.asyncio
 async def test_first_restart_detected_by_one_desc_block(bothub_client):
-    """One «Не то:» block = restart #1 = the escalated question (the
-    description channel works without relying on restart_streak)."""
+    """One «Не то:» (RU: "Not it:") block = restart #1 = the escalated question
+    (the description channel works without relying on restart_streak)."""
     bothub_client._sonar_model = "sonar"
     desc1 = _IM2_DESC + "\nНе то: Iron Man 2 Soundtrack [John Debney - New Element]"
     _, captured = await _run_escalated(
@@ -910,13 +907,13 @@ async def test_first_restart_detected_by_one_desc_block(bothub_client):
     assert "ДРУГОЙ" in captured["sonar_q"]
 
 
-# ════ live demotion (audit 11.11 D: owner rule "live never tops the list") ════
+# ════ live demotion: live never tops the list ════
 
 @pytest.mark.asyncio
 async def test_live_never_tops_when_studio_exists(bothub_client):
-    """LLM#2 loved the official live video (1.0 over the studio's 0.85) —
-    the final order must still put the studio cut first; the live sinks
-    below every clean record."""
+    """LLM#2 scores the official live video high (1.0 over the studio's
+    0.85): the final order must still put the studio cut first; the live
+    sinks below every clean record."""
     entries = [
         {"video_id": "v1", "title": "Band - Hit Song (Live at Wembley)",
          "channel": "Band Official", "duration": 300, "views": 900_000_000},
@@ -935,8 +932,8 @@ async def test_live_never_tops_when_studio_exists(bothub_client):
 
 @pytest.mark.asyncio
 async def test_live_delivered_when_nothing_clean(bothub_client):
-    """The owner's escape clause: a live-only pool still delivers the live —
-    an honest live beats an empty answer."""
+    """The exception: a live-only pool still delivers the live, an honest
+    live beats an empty answer."""
     entries = [
         {"video_id": "v1", "title": "Band - Hit Song (Live at Wembley)",
          "channel": "Band Official", "duration": 300, "views": 900_000_000},

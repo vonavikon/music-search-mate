@@ -119,7 +119,7 @@ async def run_one(bothub, sid, kind, text) -> dict:
 
 
 async def run_refinement(bothub) -> dict:
-    """excluded_ids covering all candidates — a graceful degradation test."""
+    """excluded_ids covering all candidates - a graceful degradation test."""
     t0 = time.monotonic()
     rec = {"id": "J7-A2", "kind": "refinement-excluded-all",
            "input_len": 9, "input": "Yesterday"}

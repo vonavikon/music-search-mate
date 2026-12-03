@@ -1,5 +1,5 @@
-"""Tests for the per-pipeline model setting (LLM_MODEL_PIPELINES, bake-off
-2026-11-04: model swaps must be config-only).
+"""Tests for the per-pipeline model setting (LLM_MODEL_PIPELINES: model
+swaps must be config-only).
 
 The setting lives in the env and is read AT CALL TIME by the pipeline_model
 helper (services.llm_search; the parser is config.parse_pipeline_models).
@@ -20,7 +20,7 @@ Contract under test:
     model-sim and a client built on model-global (as load_config does), the
     llm-extract call runs on model-global (the intent does not exist before
     LLM#1 answers) and the llm-rank call inside the shared _rank_and_decide
-    runs on model-sim — two spied calls, two distinct configured models.
+    runs on model-sim: two spied calls, two distinct configured models.
     With LLM_MODEL_PIPELINES absent or empty both calls run on the client's
     own model: the swap changes nothing until the env is set.
 
@@ -135,7 +135,7 @@ def test_pipeline_model_unlisted_intent_gets_global(monkeypatch):
 
 
 def test_pipeline_model_absent_env_is_none(monkeypatch):
-    """No LLM_MODEL_PIPELINES: None for every intent — the client's own model
+    """No LLM_MODEL_PIPELINES: None for every intent - the client's own model
     everywhere (zero behavior change)."""
     monkeypatch.delenv("LLM_MODEL_PIPELINES", raising=False)
     assert pipeline_model("similar") is None
@@ -154,7 +154,7 @@ def test_pipeline_model_empty_env_is_none(monkeypatch):
 @pytest.mark.asyncio
 async def test_chat_json_model_override_in_request_body(bothub_client):
     """The real chat_json against a mocked HTTP layer: the request body's
-    "model" field carries the override for THAT call only — the calls before
+    "model" field carries the override for THAT call only - the calls before
     and after keep the client's own model."""
     assert bothub_client._model == "fake-model"
     content = json.dumps({"ok": True})
@@ -236,7 +236,7 @@ async def _spied_similar_search(bothub_client, monkeypatch,
 async def test_e2e_similar_extract_global_rank_per_pipeline(bothub_client, monkeypatch):
     """End-to-end similar search with LLM_MODEL=model-global and
     LLM_MODEL_PIPELINES=similar=model-sim: the extract call runs on
-    model-global — the intent does not exist before LLM#1 answers — and the
+    model-global (the intent does not exist before LLM#1 answers) and the
     rank call inside the shared _rank_and_decide runs on model-sim."""
     captured = await _spied_similar_search(bothub_client, monkeypatch,
                                            "similar=model-sim")
@@ -250,7 +250,7 @@ async def test_e2e_pipelines_unset_every_call_on_the_client_model(
         bothub_client, monkeypatch, pipelines):
     """LLM_MODEL_PIPELINES absent or empty: pipeline_model gives no override
     for any intent, so both calls run on the client's own model = the global
-    one — the config-only swap changes nothing until the env is set."""
+    one: the config-only swap changes nothing until the env is set."""
     _pin_env(monkeypatch, "model-global", pipelines)
     assert _all_intents() == {intent: None for intent in _INTENTS}
     captured = await _spied_similar_search(bothub_client, monkeypatch, pipelines)

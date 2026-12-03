@@ -31,7 +31,7 @@ __all__ = [
 
 # Blend weights and guards for pair_match. A right track by a right artist
 # must reach >= 0.85 (auto-download band); a right track by a clearly WRONG
-# artist (covers/tributes/substitute lineups) must stay below 0.6 — a plain
+# artist (covers/tributes/substitute lineups) must stay below 0.6 - a plain
 # 0.6*track + 0.4*artist blend already gives an exact-title match 0.6, so a
 # low artist score additionally caps the pair.
 _TRACK_WEIGHT = 0.6
@@ -60,8 +60,8 @@ _JUNK_PHRASES = re.compile(
 
 # A (...) / [...] group is junk when every word in it is one of these words
 # or a number: "(Official Video)", "[Remaster]", "(Remastered 2020)", "(HD)",
-# "(Full Official Track)". Meaningful parentheticals — "(Are Made of This)",
-# "(Live at Wembley)" — survive because their words are not all junk.
+# "(Full Official Track)". Meaningful parentheticals - "(Are Made of This)",
+# "(Live at Wembley)" - survive because their words are not all junk.
 _JUNK_BRACKET_WORDS = {
     "official", "video", "audio", "music", "lyrics", "lyric", "lyrical",
     "hd", "hq", "4k", "uhd", "mv", "visualizer", "visualiser",
@@ -80,7 +80,7 @@ def _bracket_is_junk(inner: str) -> bool:
     if not words:
         return True
     if _FEAT_PREFIX.match(words[0].strip(_WORD_PUNCT)):
-        return True  # "(feat. Someone)" — guest list, not the title
+        return True  # "(feat. Someone)" - guest list, not the title
     for w in words:
         w = w.lower().strip(_WORD_PUNCT)
         if w in _JUNK_BRACKET_WORDS or _NUM_LIKE.match(w):
@@ -89,8 +89,8 @@ def _bracket_is_junk(inner: str) -> bool:
     return True
 
 
-# Standalone junk tokens dropped after phrase/bracket cleaning. Symmetric —
-# both sides of every comparison pass through clean_title — so a real
+# Standalone junk tokens dropped after phrase/bracket cleaning. Symmetric -
+# both sides of every comparison pass through clean_title - so a real
 # one-word title ("Audio", "Video") still self-matches at 1.0.
 _JUNK_TOKENS = {
     "official", "video", "audio", "lyrics", "lyric", "lyrical",
@@ -104,7 +104,7 @@ _WHITESPACE = re.compile(r"\s+")
 
 def normalize(s: str) -> str:
     """Lowercase, punctuation -> space (word boundaries survive), collapse
-    whitespace. Deliberately no diacritic folding and no transliteration —
+    whitespace. Deliberately no diacritic folding and no transliteration -
     out of scope for this module."""
     s = (s or "").lower()
     s = _PUNCT_TO_SPACE.sub(" ", s)
@@ -134,7 +134,7 @@ def similarity(a: str, b: str) -> float:
       words ("King of Deep Purple Dreams" vs "Deep Purple King of Dreams")
       do not lose points;
     - subset coverage: when the shorter side has >= 2 tokens and they all
-      appear on the longer side, score 1.0 — candidate titles that wrap the
+      appear on the longer side, score 1.0 - candidate titles that wrap the
       track with extra entities ("Deep Purple - King of Dreams" vs track
       "King of Dreams") are rewarded, per the token-subset requirement;
     - squashed ratio: spaces removed on both sides, so "Strange Love" vs

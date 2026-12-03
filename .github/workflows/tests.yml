@@ -34,9 +34,9 @@ jobs:
         # Public mirror (music-search-mate) has neither secret: skip there.
         if: failure() && github.event.repository.private
         env:
-          # Токен бота для алерта: секрет ALERT_BOT_TOKEN, пока его нет - запасной.
+          # Alert bot token: ALERT_BOT_TOKEN, MSM_DEV_BOT_TOKEN as the fallback.
           TG_TOKEN: ${{ secrets.ALERT_BOT_TOKEN || secrets.MSM_DEV_BOT_TOKEN }}
-          # 124882477 is the owner's personal Telegram chat id, NOT a secret.
+          # The chat id is a repository variable, not a secret.
           TG_CHAT_ID: ${{ vars.ALERT_CHAT_ID }}  # repository variable, not a secret
         run: |
           set +x  # lines below expand the bot token: never echo them

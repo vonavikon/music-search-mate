@@ -1,15 +1,17 @@
-"""Похожее с условием: названные моделью треки ведут выдачу (28.11.2026).
+"""Similar search with a condition: tracks named by the model lead the output.
 
-Запрос владельца «что то в стиле ac dc но на русском»: LLM#1 назвал четыре
-русских трека в association_candidates, а в YouTube отправил строки «артист +
-жанр». Соседи AC/DC из Last.fm заняли три запроса из семи, их популярные
-видео заполнили пул, и один и тот же запрос то находил русский трек, то
-отвечал «нет треков на русском». Теперь запрос «артист + жанр» становится
-запросом названного трека, а названные треки получают место в начале пула
-(_wanted_survival): ранжир видит их при любых просмотрах соседей.
+A request like «что то в стиле ac dc но на русском» (RU: "something in the
+style of ac dc but in Russian") makes LLM#1 name Russian tracks in
+association_candidates and send "artist + genre" strings to YouTube. Last.fm
+neighbors of the reference artist take most of the query slots and their
+popular videos fill the pool, so the named tracks are lost. A query "artist +
+genre" is turned into the query of the named track, and the named tracks get
+a place at the head of the pool (_wanted_survival): the ranker sees them
+whatever the view counts of the neighbors are.
 
-Проверки без сети, по образцу tests/test_similar_pipeline.py: BothubClient
-чат подменён заглушкой, search_metadata подменён в services.llm_search."""
+Checks run without the network, after the pattern of tests/test_similar_pipeline.py:
+BothubClient chat is replaced by a stub, search_metadata is patched in
+services.llm_search."""
 import pytest
 from unittest.mock import patch
 
@@ -56,14 +58,14 @@ _WORDS = ("alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo l
 
 
 def _entry(i, views, title=None, channel=None, duration=240):
-    """Заглушка видео; у популярных названия разные словами, а не номером:
-    _norm_title сводит «Part 1» и «Part 10» к одному ключу."""
+    """A stub video; the popular ones have titles that differ by words, not by
+    a number: _norm_title folds "Part 1" and "Part 10" into one key."""
     return {"video_id": f"e{i}", "title": title or f"Hard Rock Anthem {_WORDS[i]}",
             "channel": channel or f"Band {_WORDS[i]}", "duration": duration, "views": views}
 
 
 def _rank_ids(rank_user):
-    """Порядок кандидатов, который увидел ранжир (строки «N. video_id=...»)."""
+    """Order of the candidates as the ranker saw them (lines "N. video_id=...")."""
     return [line.split("video_id=")[1].split()[0] for line in rank_user.splitlines()
             if "video_id=" in line]
 
@@ -78,7 +80,7 @@ POPULAR_RAW = [_entry(i, 900_000 - i * 1_000) for i in range(25)]
 
 
 class _MetaSvc:
-    """Соседи AC/DC знает Last.fm; трек не назван, поиска по треку нет."""
+    """Last.fm knows the neighbors of AC/DC; no track is named, no track search."""
 
     _lastfm_key = "k"
 
@@ -148,10 +150,11 @@ def test_named_tracks_drop_the_reference_and_duplicates():
 
 
 def test_named_tracks_ban_the_reference_by_its_canonical_name():
-    """Референс в extract написан с опечаткой, Last.fm вернул канон: песни
-    референса не становятся запросами. Латинское написание имени детектор
-    ключей не узнаёт, такой кандидат топит запрет референса в хвосте
-    ранжира (по каноническому артисту)."""
+    """The reference in the extract is misspelled and Last.fm returned the
+    canonical name: songs of the reference never become queries. The Latin
+    spelling of the name is unknown to the key detector, so such a candidate
+    is pushed to the tail of the ranker by the reference ban (on the
+    canonical artist)."""
     extract = _extract(assoc=[{"artist": "Ария", "track": "Потерянный рай"},
                               {"artist": "Круиз", "track": "Крутится волчок"}],
                        reference={"artist": "Ариа", "track": None})
@@ -168,7 +171,7 @@ def test_generic_artist_query_becomes_the_named_track_one_for_one():
 
 
 def test_queries_that_already_name_tracks_and_neighbors_stay():
-    """Модель уже дала конкретные треки: список не меняется ни на букву."""
+    """The model already gave concrete tracks: the list does not change by a single letter."""
     specific = ["Ария Улица Роз", "Круиз Крутится волчок", "Чёрный Кофе Владимирская Русь"]
     named = named_tracks(_fields(), {"artist": "AC/DC"})
     assert with_named_tracks(NEIGHBORS + specific, named) == NEIGHBORS + specific
@@ -177,9 +180,10 @@ def test_queries_that_already_name_tracks_and_neighbors_stay():
 
 
 def test_dollar_sign_in_an_artist_name_is_spelled_out_on_both_sides():
-    """Ty Dolla $ign: _ref_key роняет «$», а модель в запросе пишет имя
-    буквами. Обе стороны нормируются одинаково: запрос узнаётся как
-    названный трек, загрузка «Ty Dolla $ign - Or Nah» узнаётся в пуле."""
+    """Ty Dolla $ign: _ref_key drops the "$", and the model spells the name
+    in the query with plain letters. Both sides are normalized alike: the
+    query is recognized as a named track, the upload "Ty Dolla $ign - Or
+    Nah" is recognized in the pool."""
     named = [("Ty Dolla $ign", "Or Nah")]
     assert with_named_tracks(["Ty Dolla $ign west coast"], named) == ["Ty Dolla $ign - Or Nah"]
     assert named_first(["The Game All Eyez", "Ty Dolla Sign Or Nah"], ["YG"], named) == [
@@ -190,9 +194,9 @@ def test_dollar_sign_in_an_artist_name_is_spelled_out_on_both_sides():
 
 
 def test_named_track_queries_go_before_the_neighbors_three_at_most():
-    """Реально выполняются первые запросы списка: треки вперёд, не больше
-    трёх, за ними соседи, потом остаток запросов LLM#1. Без соседей порядок
-    LLM#1 не трогают: переставлять нечего."""
+    """Only the first queries of the list are executed: tracks first, at most
+    three, then the neighbors, then the rest of the LLM#1 queries. Without
+    neighbors the LLM#1 order is left alone: there is nothing to reorder."""
     llm = ["Airbourne хард рок", "Camouflage The Great Commandment",
            "Mesh Trust You", "Iris Annie Would I Lie to You", "Red Flag Russian Radio"]
     named = [("Camouflage", "The Great Commandment"), ("Mesh", "Trust You"),
@@ -200,7 +204,7 @@ def test_named_track_queries_go_before_the_neighbors_three_at_most():
     assert named_first(llm, ["Dave Gahan", "Recoil"], named) == [
         "Camouflage The Great Commandment", "Mesh Trust You", "Iris Annie Would I Lie to You",
         "Dave Gahan", "Recoil", "Airbourne хард рок", "Red Flag Russian Radio"]
-    # один запрос не называют дважды, соседи с именем названного артиста остаются соседями
+    # one query is not named twice, neighbors that carry the name of a named artist stay neighbors
     assert named_first(["Кино Пачка сигарет"], ["Кино", "ДДТ"], [("Кино", "Пачка сигарет")]) == [
         "Кино Пачка сигарет", "Кино", "ДДТ"]
 
@@ -217,8 +221,8 @@ def _top20(raw):
 
 
 def test_one_upload_per_named_track_leads_the_rest_keep_their_order():
-    """Четыре загрузки одной песни не занимают весь авангард: ведёт одна,
-    студийная и с большими просмотрами; у второй названной песни своё место."""
+    """Four uploads of one song do not take all the head slots: one leads,
+    the studio one with more views; the second named song gets its own place."""
     raw = POPULAR_RAW + [
         _entry(90, 5_000, "Ария - Улица Роз (cover by ПМЖ-77)", "ПМЖ-77"),
         _entry(91, 6_000, "АРИЯ — Улица Роз (LIVE 2025)", "AriaRussia"),
@@ -233,8 +237,8 @@ def test_one_upload_per_named_track_leads_the_rest_keep_their_order():
 
 
 def test_plain_upload_wins_over_a_version_with_extra_words():
-    """«Extended Dance Mix» не считается шумом, но это не та запись:
-    обычная загрузка ведёт, даже если у микса больше просмотров."""
+    """«Extended Dance Mix» does not count as noise, but it is not that
+    release: the plain upload leads even when the mix has more views."""
     raw = POPULAR_RAW + [
         _entry(90, 9_000_000, "Camouflage - The Great Commandment (Extended Dance Mix)", "x"),
         _entry(91, 800, "The Great Commandment", "Camouflage - Topic"),
@@ -245,9 +249,9 @@ def test_plain_upload_wins_over_a_version_with_extra_words():
 
 
 def test_bare_track_title_counts_only_next_to_the_artist():
-    """«Улица роз» в исполнении другого артиста с 9 млн просмотров не
-    поднимается (дальше в пуле она идёт там, куда её ставят просмотры); та
-    же песня на канале «Ария - Topic» поднимается."""
+    """«Улица роз» (RU: "Street of Roses") by another artist with 9M views is
+    not lifted (further in the pool it goes where its views put it); the same
+    song on the artist's Topic channel («Ария - Topic») is lifted."""
     raw = POPULAR_RAW + [
         _entry(90, 9_000_000, "Улица роз", "Silantiy Barsukov"),
         _entry(91, 500, "Улица Роз", "Ария - Topic"),
@@ -259,7 +263,7 @@ def test_bare_track_title_counts_only_next_to_the_artist():
 
 
 def test_short_track_title_needs_the_full_key():
-    """Песня «Bang»: чужое видео с одним этим словом не подходит."""
+    """The song "Bang": a foreign video with only this word does not qualify."""
     raw = POPULAR_RAW + [
         _entry(90, 9_000_000, "Bang", "Other Singer"),
         _entry(91, 400, "Парк Горького - Bang", "Парк Горького - Topic"),
@@ -270,8 +274,9 @@ def test_short_track_title_needs_the_full_key():
 
 
 def test_clip_trailer_and_noise_flags():
-    """30-секундный фрагмент и трейлер не поднимаются; кавер поднимается,
-    когда другого нет, и помечен как шум, как это делает сам фильтр."""
+    """A 30-second fragment and a trailer are not lifted; a cover is lifted
+    when there is nothing else, and is flagged as noise, as the filter itself
+    does."""
     raw = POPULAR_RAW + [
         _entry(90, 9_000_000, "Ария - Улица Роз (фрагмент)", "фанат", duration=30),
         _entry(91, 8_000_000, "Ария - Улица Роз (Official Trailer)", "Movie Trailers"),
@@ -292,9 +297,10 @@ def test_nothing_matches_leaves_the_pool_as_it_was():
 
 @pytest.mark.asyncio
 async def test_named_tracks_reach_the_ranker_under_a_condition(bothub_client):
-    """Четыре названных трека с маленькими просмотрами против 25 популярных
-    видео соседей: без гарантии их нет и в пуле из 20. Теперь они в начале,
-    ранжир видит их первыми, запросы к YouTube называет их."""
+    """Four named tracks with few views against 25 popular neighbor videos:
+    without the guarantee they are absent even from a pool of 20. With it they
+    are at the head, the ranker sees them first, the queries to YouTube name
+    them."""
     captured, go = _run(_extract(), POPULAR_RAW + NAMED_RAW)
     out = await go(bothub_client)
 
@@ -304,15 +310,15 @@ async def test_named_tracks_reach_the_ranker_under_a_condition(bothub_client):
         "Airbourne", "Aerosmith", "Motörhead", "Парк Горького Bang",
     ]
     assert _rank_ids(captured["rank_user"])[:4] == ["e90", "e91", "e92", "e93"]
-    # названные подняты из raw в начало (4 перед прежними 20): ранжир видит
-    # их и шесть популярных, а не десять популярных
+    # the named tracks are lifted from raw to the head (4 ahead of the filtered
+    # 20): the ranker sees them and six popular ones, not ten popular ones
     assert len(out.candidates) == 24
 
 
 @pytest.mark.asyncio
 async def test_pool_is_untouched_without_named_tracks(bothub_client):
-    """Без association_candidates поток прежний: пул по просмотрам, запросы
-    LLM#1 как есть."""
+    """Without association_candidates the flow stays the base one: the pool by
+    views, the LLM#1 queries as they are."""
     extract = _extract(assoc=[], queries=["Ария хард рок", "Круиз группа хард рок"])
     captured, go = _run(extract, POPULAR_RAW + NAMED_RAW)
     out = await go(bothub_client)
@@ -324,8 +330,8 @@ async def test_pool_is_untouched_without_named_tracks(bothub_client):
 
 @pytest.mark.asyncio
 async def test_descriptor_reference_keeps_the_old_flow(bothub_client):
-    """«как moby blues»: ответ это блюзовые треки самого Moby, кандидаты
-    «похожих» не выдвигаются."""
+    """«как moby blues» (RU: "like moby blues"): the answer is blues tracks by
+    Moby himself, no "similar" candidates are put forward."""
     extract = _extract(
         assoc=[{"artist": "The Black Keys", "track": "The Lengths"}],
         queries=["Moby Natural Blues", "Moby Honey"],
@@ -340,8 +346,9 @@ async def test_descriptor_reference_keeps_the_old_flow(bothub_client):
 
 @pytest.mark.asyncio
 async def test_rejected_named_track_does_not_return(bothub_client):
-    """После «Не то» на названный трек его запрос снят защитой от эха, сам
-    трек исключён по названию, остальные названные ведут."""
+    """After «Не то» (RU: "Not it") on a named track its query is dropped by the
+    echo guard, the track itself is excluded by title, the other named tracks
+    lead."""
     captured, go = _run(
         _extract(), POPULAR_RAW + NAMED_RAW,
         excluded_titles={"Ария - Улица Роз"}, restart_streak=0)

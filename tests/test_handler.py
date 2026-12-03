@@ -1,6 +1,6 @@
 """Harness tests for the handler: wiring, callbacks, double-submit.
 
-A minimal harness suite (3 tests) — the core logic is covered at the
+A minimal harness suite (3 tests) - the core logic is covered at the
 integration level (llm_search, media). These tests verify:
 1. The handler is wired up and responds to text (wiring)
 2. A callback query does not crash (edge)
@@ -58,7 +58,7 @@ def _text_update(text, user_id=123, chat_id=456):
 @contextmanager
 def _patch_store():
     """_send_track/_remember_session_and_ref hit SQLite (file_id cache + state).
-    In unit tests the DB is stubbed out — only wiring/keyboards are checked here,
+    In unit tests the DB is stubbed out - only wiring/keyboards are checked here,
     not persistence (that lives in test_store)."""
     with patch("bot.handler.get_cached_file", AsyncMock(return_value=None)), \
          patch("bot.handler.cache_file", AsyncMock()), \
@@ -165,19 +165,19 @@ async def test_double_submit_no_race(app, recording, fake_config):
     assert len(recording.sent) >= 2
 
 
-# ════ общий кеш метаданных: ключ названия трека ════
+# ════ shared metadata cache: the track title key ════
 
 def test_meta_from_cache_reads_both_title_keys():
-    """Записи сайта в общей базе несут название под track (у сайта поле
-    MetaOut называется track, бот кладёт title): без запасного ключа бот
-    читал записи сайта с пустым названием."""
+    """Site entries in the shared database carry the title under track (the
+    site's MetaOut field is named track, the bot stores title): without a
+    fallback key the bot reads site entries with an empty title."""
     from bot.handler import _meta_from_cache
     assert _meta_from_cache({"artist": "A", "title": "T"}).track == "T"
     assert _meta_from_cache({"artist": "A", "track": "T"}).track == "T"
     assert _meta_from_cache({"artist": "A"}).track == ""
 
 
-# ════ URL detection (Task 2: platform-agnostic) ════
+# ════ URL detection (platform-agnostic) ════
 
 def test_looks_like_url_youtube():
     from bot.handler import _looks_like_url
@@ -312,7 +312,7 @@ def test_caption_no_bio_line_when_absent():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("with_status", [True, False])
 async def test_send_track_double_failure_notifies_user(app, recording, with_status):
-    """Both url and fallback_url failed — the user gets a message instead of silence."""
+    """Both url and fallback_url failed - the user gets a message instead of silence."""
     from bot.handler import _send_track
     from services.llm_search import Candidate
 
@@ -379,7 +379,7 @@ async def test_send_track_url_keyboard_only_similar(app, recording, tmp_path):
     assert ok is True
     kb = context.bot.send_audio.await_args.kwargs["reply_markup"]
     buttons = [b.text for row in kb.inline_keyboard for b in row]
-    # a fact button was added next to "Similar" (sonar on demand, 30-day cache)
+    # a fact button sits next to "Similar" (sonar on demand, 30-day cache)
     assert buttons == ["🔀 Похожее", "💡 Факт"]
 
 
@@ -419,8 +419,7 @@ async def test_send_track_feedback_keyboard_has_similar(app, recording, tmp_path
     kb = context.bot.send_audio.await_args.kwargs["reply_markup"]
     buttons = [b.text for row in kb.inline_keyboard for b in row]
     assert "✅ То" in buttons and "❌ Не то" in buttons and "🔀 Похожее" in buttons
-    # the Video button was removed from search cards (owner's request);
-    # the Fact button stays
+    # search cards carry no Video button; the Fact button stays
     assert "🎬 Видео" not in buttons
     assert "💡 Факт" in buttons
 
@@ -586,7 +585,7 @@ def test_caption_hard_cap_1024():
 
     cap = _caption(_M(), _T())
     assert len(cap) <= 1024
-    # title/artist are normally not truncated — a regular caption stays complete
+    # title/artist are normally not truncated - a regular caption stays complete
     class _M2:
         track = "Billie Jean"
         artist = "Michael Jackson"
@@ -719,9 +718,9 @@ class TestOwnerGate:
 
     @pytest.mark.asyncio
     async def test_stats_renders_for_owner(self, fake_config):
-        """Regression 04.11: a stray comma after the stats_all term made the
-        next line's '+ "\\n"' a unary plus — every /stats crashed with
-        TypeError before replying. The owner call must render one string."""
+        """A stray comma after the stats_all term would make the next line's
+        '+ "\\n"' a unary plus, and every /stats call would crash with a
+        TypeError before replying; the call must render one string."""
         from types import SimpleNamespace
         from unittest.mock import AsyncMock, patch
         from bot.handler import handle_stats
@@ -865,8 +864,9 @@ async def test_check_limits_search_daily(tmp_path, monkeypatch):
 
     with patch("bot.handler.get_usage", new=AsyncMock(return_value={"searches": 5, "urls": 0, "bytes_sent": 0})):
         with patch("bot.handler.get_global_usage", new=AsyncMock(return_value={"searches": 0})):
-            # _maybe_wtp is deliberately NOT mocked here — it used to hide an ImportError
-            # (_WTP_MARKUP imported from llm_search where the name did not exist) behind a mock
+            # _maybe_wtp is deliberately NOT mocked here: mocking it would hide
+            # an ImportError raised inside it (_WTP_MARKUP imported from
+            # llm_search where the name does not exist)
             with patch("bot.handler.should_show_survey", new=AsyncMock(return_value=False)):
                 ok, reason = await _check_limits(upd, ctx, user, "search")
     assert ok is False
@@ -895,8 +895,8 @@ async def test_maybe_wtp_shows_survey_markup(tmp_path):
     call = upd.effective_chat.send_message.await_args
     text = call.args[0] if call.args else call.kwargs.get("text", "")
     assert call.kwargs.get("reply_markup") is not None
-    # owner-approved wording: an "enthusiasm, no ads" framing without
-    # "help me decide"; the question is about the downloaded video
+    # wording: an "enthusiasm, no ads" framing without "help me decide";
+    # the question is about the downloaded video
     assert "энтузиазме" in text and "видео" in text
     assert "определиться" not in text
 
@@ -944,8 +944,8 @@ async def test_fact_button_cache_hit_free(app, fake_config):
 
 @pytest.mark.asyncio
 async def test_fact_button_repeat_shows_fact_again(app, fake_config):
-    """A second press re-shows the fact in place (owner 12.11: "факт должен
-    еще раз появиться в том же месте"), never the 'already above' pointer."""
+    """A second press re-shows the fact in place, never the 'already above'
+    pointer."""
     cached_row = {"artist": "Queen", "track": "Bohemian Rhapsody",
                   "album": "", "year": ""}
     for _ in range(2):
@@ -991,7 +991,7 @@ async def test_fact_button_generates_sonar_and_persists(app, fake_config):
 async def test_fact_button_personal_cap(app, fake_config):
     """The FACT_DAILY_LIMIT cap: a polite refusal, the WTP survey, no sonar."""
     update, context = _fact_update_and_context("fact:v1", fake_config)
-    # the cache is checked BEFORE the limits — mock a cache miss
+    # the cache is checked BEFORE the limits - mock a cache miss
     cached_row = {"artist": "Queen", "track": "Bohemian Rhapsody", "album": "", "year": ""}
     with patch("bot.handler.get_cached_file", AsyncMock(return_value=cached_row)), \
          patch("bot.handler.get_user_lang", AsyncMock(return_value="ru")), \
@@ -1008,8 +1008,8 @@ async def test_fact_button_personal_cap(app, fake_config):
 
 
 def test_caption_has_no_auto_fact():
-    """The caption carries no auto-fact (it moved to a button); the bio stays.
-    The MetaOut.track_fact field no longer exists, so a fact in the caption is physically impossible."""
+    """The caption carries no auto-fact (it lives on a button); the bio stays.
+    MetaOut has no track_fact field, so a fact in the caption is impossible."""
     from bot.handler import _caption
     from services.llm_search import Candidate
     from services.metadata import MetaOut
@@ -1075,7 +1075,7 @@ class TestFloodGuard:
 
 class TestGroupGate:
     """In groups the bot answers only when addressed (an @mention or a reply
-    to the bot's message); with privacy OFF it receives every group message —
+    to the bot's message); with privacy OFF it receives every group message -
     without this gate the bot would react to every member's chatter."""
 
     def _group_update(self, text=None, caption=None, reply_from=None):
@@ -1128,7 +1128,7 @@ class TestGroupGate:
         assert _addressed_to_bot(upd) is False
 
     def test_group_reply_to_bot_now_silent(self):
-        # A reply to the bot's message no longer triggers the bot (user's choice)
+        # A reply to the bot's message does not open the gate (a deliberate decision)
         from bot.handler import _addressed_to_bot
         upd = self._group_update(text="ещё раз", reply_from=999)  # a reply to "the bot"
         assert _addressed_to_bot(upd) is False
@@ -1206,8 +1206,7 @@ class TestErrorI18n:
 
     def test_month_en(self):
         """English reset date names exactly one English month and carries no
-        Cyrillic (until 27.11 the check accepted any single month name in any
-        string, a Russian one included)."""
+        Cyrillic."""
         import datetime as dt
         import re
         from bot.handler import _daily_reset_str
@@ -1280,9 +1279,9 @@ def test_start_mig_nova_payload():
 
 
 def test_greeting_both_languages_bound():
-    """03.11 prod crash: EN /start died with UnboundLocalError - head was bound
-    only in the RU branch of _greeting. Both languages must return a pool hello
-    followed by the full body text."""
+    """EN /start: an EN greeting must not die with UnboundLocalError (the
+    failure: head bound in the RU branch of _greeting only). Both languages
+    must return a pool hello followed by the full body text."""
     from bot import handler as h
     for lang in ("en", "ru"):
         g = h._greeting(lang)
@@ -1292,8 +1291,8 @@ def test_greeting_both_languages_bound():
 
 @pytest.mark.asyncio
 async def test_slow_mode_wait_and_retry_once():
-    """03.11: a group slow mode rejects a NEW message with RetryAfter = the rest
-    of the window. The helper announces the wait (an edit, not restricted),
+    """A group slow mode rejects a NEW message with RetryAfter = the rest of
+    the window. The helper announces the wait (an edit, not restricted),
     waits, retries ONCE and returns the sent message."""
     from bot.handler import _send_with_slow_mode
     from telegram.error import RetryAfter
@@ -1324,7 +1323,7 @@ async def test_slow_mode_wait_and_retry_once():
 @pytest.mark.asyncio
 async def test_slow_mode_refused_after_second_rejection():
     """A second RetryAfter raises _SlowModeRefused (the honest slow-mode text
-    has landed in the status) — the caller's candidate loop must stop."""
+    is in the status): the caller's candidate loop must stop."""
     from bot.handler import _send_with_slow_mode, _SlowModeRefused
     from telegram.error import RetryAfter
 
@@ -1347,7 +1346,7 @@ async def test_slow_mode_refused_after_second_rejection():
 
 @pytest.mark.asyncio
 async def test_slow_mode_refused_on_long_wait():
-    """A wait over the cap (a very slow group) refuses on the FIRST rejection —
+    """A wait over the cap (a very slow group) refuses on the FIRST rejection -
     no multi-minute hangs."""
     from bot.handler import _send_with_slow_mode, _SlowModeRefused, _SLOW_MODE_MAX_WAIT
     from telegram.error import RetryAfter
@@ -1370,9 +1369,9 @@ async def test_slow_mode_refused_on_long_wait():
 
 @pytest.mark.asyncio
 async def test_slow_mode_refusal_notice_flag():
-    """P1 from review: when the status cannot carry the honest text (None or
-    not editable), the exception carries notice_shown=False so the caller
-    replies via the callback message instead of staying silent."""
+    """When the status cannot carry the honest text (None or not editable),
+    the exception carries notice_shown=False so the caller replies via the
+    callback message instead of staying silent."""
     from bot.handler import _send_with_slow_mode, _SlowModeRefused
     from telegram.error import RetryAfter
 
@@ -1400,7 +1399,7 @@ class TestSplitYtReference:
 
     def test_dior_ad_title(self):
         from bot.handler import _split_yt_reference
-        # the real 03.11 case: artist + track + a wall of ad junk, en-dash
+        # the real shape: artist + track + a wall of ad junk, en-dash
         a, t = _split_yt_reference(
             'Ry Cooder – Dior wild man (Full Official Track) Johnny Depp DIOR "Homme"')
         assert a == "Ry Cooder"
@@ -1425,19 +1424,20 @@ class TestSplitYtReference:
             "The Best Slide Guitar Blues Ballads Of All Times - Dior wild man")[0] == ""
 
 
-# ════ download-fallback quality gate (prod case 04.11 "дип перпл кинг оф дримс") ════
+# ════ download-fallback quality gate (the recorded case) ════
 
 async def _run_finish_search(app, out, media, cached_row=None, meta_ret=None,
-                             photo_se=None, audio_se=None):
+                             photo_se=None, audio_se=None, status_delete_se=None):
     """Drive _finish_search (the text-search path) directly with a stub media layer.
     Returns (context, status) for send/edit assertions. cached_row simulates a
     tg file_id cache hit; meta_ret overrides the metadata resolve result;
     photo_se/audio_se attach side effects to the card photo / audio sends
-    (ordering proofs for the audio head start)."""
+    (ordering proofs for the audio head start); status_delete_se makes the
+    status deletion fail after a cached send."""
     from bot.handler import _finish_search
     from services.metadata import MetaOut
 
-    # PTB Chat is frozen (no attribute overrides) — a mock chat carries the
+    # PTB Chat is frozen (no attribute overrides) - a mock chat carries the
     # sends the head-start path makes (card photo / failure text)
     update = MagicMock()
     update.effective_user = User(id=123, is_bot=False, first_name="Test")
@@ -1455,6 +1455,8 @@ async def _run_finish_search(app, out, media, cached_row=None, meta_ret=None,
     context.chat_data = {}
     context.bot.send_audio = AsyncMock(side_effect=audio_se)
     status = AsyncMock()
+    if status_delete_se is not None:
+        status.delete = AsyncMock(side_effect=status_delete_se)
 
     with _patch_store(), \
          patch("bot.handler.get_cached_file", AsyncMock(return_value=cached_row)), \
@@ -1475,9 +1477,9 @@ def _status_texts(status):
 
 @pytest.mark.asyncio
 async def test_fallback_gate_blocks_much_worse_candidate(app, tmp_path):
-    """The 04.11 case: the best match (score 1.0) fails with HTTP 403 and the next
-    candidate scores 0.3 — a wrong musical must NOT be delivered silently. The user
-    gets the honest dl_refused text naming the promised track; no audio is sent."""
+    """The best match (score 1.0) fails with HTTP 403 and the next candidate
+    scores 0.3: a wrong musical must NOT be delivered silently. The user gets
+    the honest dl_refused text naming the promised track; no audio is sent."""
     m4a = tmp_path / "ok.m4a"
     m4a.write_bytes(b"x")
 
@@ -1588,7 +1590,7 @@ async def test_all_fail_with_nothing_close_keeps_dl_none(app):
 @pytest.mark.asyncio
 async def test_direct_url_download_keeps_single_candidate(app, fake_config):
     """The direct_url path (the user pressed Audio under an explicit link) is NOT
-    covered by the tolerance gate: it downloads THAT video only — exactly one
+    covered by the tolerance gate: it downloads THAT video only - exactly one
     _send_track call with a single-candidate list, no next-candidate fallback."""
     cq = MagicMock()
     cq.data = "dl:aud:vurl1234567"
@@ -1616,11 +1618,11 @@ async def test_direct_url_download_keeps_single_candidate(app, fake_config):
     assert len(cands) == 1 and cands[0].video_id == "vurl1234567"
 
 
-# ════ audio head start (UX fix 04.11: download in parallel with the card) ════
+# ════ audio head start (download in parallel with the card) ════
 
 @pytest.mark.asyncio
 async def test_head_start_cached_file_id_skips_download(app, tmp_path):
-    """(a) Cached tg file_id: no download task at all — the head start is gated
+    """(a) Cached tg file_id: no download task at all - the head start is gated
     by the cheap cache pre-check, the audio goes out by file_id immediately."""
     cached = {"file_id": "file-cached", "artist": "Deep Purple", "track": "King of Dreams",
               "album": "", "year": "", "genre": "", "bio": "", "artwork_url": ""}
@@ -1644,7 +1646,7 @@ async def test_head_start_cached_file_id_skips_download(app, tmp_path):
 @pytest.mark.asyncio
 async def test_head_start_download_runs_before_card_completes(app, tmp_path):
     """(b) Ordering proof: on an uncached track the download is ALREADY RUNNING
-    (started, not finished) while the card send is still in flight — a slow mock
+    (started, not finished) while the card send is still in flight - a slow mock
     card send that yields sees exactly that. The card lands first, the audio
     follows carrying the very file the parallel download produced."""
     import time as _time
@@ -1699,7 +1701,7 @@ async def test_head_start_download_runs_before_card_completes(app, tmp_path):
         photo_se=_slow_card, audio_se=_audio_send)
 
     # the download was running (not finished) while the card send was in flight;
-    # the old sequential code would record (True, True) — photo after a DONE download
+    # a sequential send would record (True, True): photo after a DONE download
     assert card_state == [(True, False)]
     # the card went out before the download finished, the audio followed after it
     assert marks["photo_enter"] < marks["dl_done"] < marks["audio"]
@@ -1714,7 +1716,7 @@ async def test_head_start_download_runs_before_card_completes(app, tmp_path):
 async def test_head_start_gate_refusal_no_leaked_task(app, tmp_path):
     """(c) Best download fails, the next candidate is outside _DROP_TOLERANCE:
     dl_refused lands, the gate holds (only the best was ever downloaded) and the
-    head-start task is fully settled — gather over the leftovers returns at once."""
+    head-start task is fully settled - gather over the leftovers returns at once."""
     media = MagicMock()
     media.download_audio = AsyncMock(side_effect=RuntimeError("HTTP Error 403: Forbidden"))
     out = _fake_search_out(candidates=[
@@ -1739,7 +1741,7 @@ async def test_head_start_gate_refusal_no_leaked_task(app, tmp_path):
 
 @pytest.mark.asyncio
 async def test_head_start_slow_mode_behavior_unchanged(app, tmp_path):
-    """(d) Slow-mode group: the audio send still goes through _send_with_slow_mode —
+    """(d) Slow-mode group: the audio send still goes through _send_with_slow_mode -
     a repeated RetryAfter raises _SlowModeRefused and the head-started temp file
     is cleaned up by the existing finally."""
     from bot.handler import _SlowModeRefused, _send_track
@@ -1816,8 +1818,8 @@ async def test_head_start_progress_edits_during_parallel_download(app, tmp_path)
 
 @pytest.mark.asyncio
 async def test_lang_choice_sends_greeting(app, fake_config):
-    """Prod report 2026-11-04: after choosing a language the greeting never
-    arrived. The callback must send it right after the ✅ edit."""
+    """After choosing a language the greeting must arrive: the callback sends
+    it right after the ✅ edit."""
     from bot.handler import handle_callback
     cq = MagicMock()
     cq.data = "lang:ru"
@@ -1866,8 +1868,8 @@ def _lang_callback_mocks(data, user_id, cfg):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("choice,lang", [("lang:en", "en"), ("lang:ru", "ru")])
 async def test_lang_choice_updates_command_menu(app, fake_config, choice, lang):
-    """Live-test F1: picking a language must also switch the "/" command menu
-    for that chat: BotCommandScopeChat scope + the chosen language's list."""
+    """Picking a language also switches the "/" command menu for that chat:
+    BotCommandScopeChat scope + the chosen language's list."""
     from bot.handler import handle_callback, bot_commands
     from telegram import BotCommandScopeChat
 
@@ -1917,7 +1919,7 @@ def test_bot_commands_localized_lists():
     assert ru and en
     assert all(isinstance(c, BotCommand) for c in ru + en)
     assert [c.command for c in ru] == [c.command for c in en]
-    # /stats is owner-only (hidden from the public menu, 12.11)
+    # /stats is owner-only (hidden from the public menu)
     assert {"start", "help", "lang", "new", "donate"} <= {c.command for c in ru}
     assert "stats" not in {c.command for c in ru}
     for r, e in zip(ru, en):
@@ -1928,7 +1930,7 @@ def test_bot_commands_localized_lists():
     assert bot_commands("ru") is not bot_commands("ru")  # fresh list per call
 
 
-# ════ F6: video quality for link videos ════
+# ════ video quality for link videos ════
 
 def _video_cb_update(data):
     """A callback update for the video flow: cq with a workable status mock
@@ -1973,8 +1975,7 @@ def _run_created_tasks(context):
 
 def test_video_quality_picker_full_ladder():
     """The picker offers the full ladder 240-1440, two buttons per row,
-    ascending (the old picker's layout, extended with 240/360), and keeps the
-    old dl:q:{q}:{vid} callback contract."""
+    ascending, and keeps the dl:q:{q}:{vid} callback contract."""
     from bot.handler import _video_quality_picker
     kb = _video_quality_picker("abc12345678")
     rows = [[b.text for b in row] for row in kb.inline_keyboard]
@@ -1986,8 +1987,8 @@ def test_video_quality_picker_full_ladder():
 
 @pytest.mark.asyncio
 async def test_video_button_shows_quality_picker(app, fake_config):
-    """dl:vid (the Video button on a link card) shows the quality picker —
-    the owner's original flow: NO download starts until a height is picked."""
+    """dl:vid (the Video button on a link card) shows the quality picker: NO
+    download starts until a height is picked."""
     vid = "abc12345678"
     media = MagicMock()
     media.download_video = AsyncMock()
@@ -2018,7 +2019,7 @@ async def test_video_button_shows_quality_picker(app, fake_config):
 async def test_quality_pick_downloads_at_picked_height(app, fake_config, tmp_path):
     """A picker selection (dl:q:240) downloads at exactly that height, the
     caption carries the chosen label; the delivered file carries NO keyboard
-    (owner 06.11: no post-delivery quality offers)."""
+    (no post-delivery quality offers)."""
     vid = "abc12345678"
     url = f"https://www.youtube.com/watch?v={vid}"
     media = MagicMock()
@@ -2054,10 +2055,10 @@ async def test_quality_pick_downloads_at_picked_height(app, fake_config, tmp_pat
 @pytest.mark.asyncio
 async def test_dlv_callback_is_gone_no_picker(app, fake_config):
     """The dlv callback (the 🎬 Video button on a delivered track) has no
-    handler any more: video is link-only. A dlv press — even a well-formed one
-    on a message delivered before the change, with the search state still
-    alive — opens no picker, stores no url state and downloads nothing; the
-    callback just falls through (answered by the generic q.answer())."""
+    handler: video is link-only. A dlv press, even a well-formed one on a
+    message delivered earlier with the search state still alive, opens no
+    picker, stores no url state and downloads nothing; the callback just
+    falls through (answered by the generic q.answer())."""
     from services.llm_search import Candidate
     vid = "abc12345678"
     track = Candidate(vid, "Track Title", "Artist", 200, 1000)
@@ -2080,16 +2081,16 @@ async def test_dlv_callback_is_gone_no_picker(app, fake_config):
         cq.edit_message_reply_markup.assert_not_awaited()
         media.download_video.assert_not_awaited()
         context.bot.send_video.assert_not_called()
-        # the old picker stored the url state for the dl:q callback
+        # a dlv press stores no url state for the dl:q callback
         assert f"url:{vid}" not in context.chat_data
 
 
 @pytest.mark.asyncio
 async def test_qvid_callback_is_gone_no_download(app, fake_config):
-    """Owner 06.11: the post-delivery quality re-fetch buttons (qvid:{vid}:{q})
-    are removed with their handler. A qvid press — even a well-formed one on a
-    message delivered before the change — downloads nothing and sends nothing;
-    the callback just falls through (answered by the generic q.answer())."""
+    """The post-delivery quality re-fetch buttons (qvid:{vid}:{q}) have no
+    handler. A qvid press, even a well-formed one on a message delivered
+    earlier, downloads nothing and sends nothing; the callback just falls
+    through (answered by the generic q.answer())."""
     media = MagicMock()
     media.download_video = AsyncMock()
 
@@ -2143,7 +2144,7 @@ async def test_audio_link_has_no_quality_buttons(app, recording, tmp_path):
     assert not any(c.startswith("qvid:") for c in callbacks)  # ...without any quality buttons
 
 
-# ════ Miss chain: same-RECORD skip (live 06.11, Iron Man 2) ════
+# ════ Miss chain: same-RECORD skip ════
 
 class TestNextFreshIndex:
     """The rejected song must not return from another upload, even when the
@@ -2181,7 +2182,7 @@ class TestNextFreshIndex:
         assert _next_fresh_index(cands, 0, ["v0"]) == len(cands)
 
 
-# ════ network-storm watchdog (incidents 08-10.11: silent fetcher death) ════
+# ════ network-storm watchdog (silent fetcher death) ════
 
 def test_storm_restart_decision():
     """Heavy recent storm + network back -> restart. Quiet net, stale storm
@@ -2198,7 +2199,7 @@ def test_storm_restart_decision():
     assert not _storm_restart_needed({"count": 0, "last_ts": 0}, True, now=now)
 
 
-# ════ duplicate-update guard (10.11: one message, two searches) ════
+# ════ duplicate-update guard (one message, two searches) ════
 
 def test_duplicate_update_guard():
     """The same text from the same chat inside the window is dropped; a
@@ -2215,7 +2216,7 @@ def test_duplicate_update_guard():
     assert not h._drop_duplicate(1, "дип перпл")
 
 
-# ════ verdict advice sanitizer (11.11 live: ID3 advice in the card) ════
+# ════ verdict advice sanitizer (ID3 advice in the card) ════
 
 def test_sanitize_verdict_strips_advice_keeps_facts():
     from bot.handler import _sanitize_verdict
@@ -2231,7 +2232,7 @@ def test_sanitize_verdict_strips_advice_keeps_facts():
 @pytest.mark.asyncio
 async def test_fact_button_live_key_separate_from_studio(app, fake_config):
     """A live card (fact:v1|lv) asks for and caches 'Track (live)'; the studio
-    key stays plain 'Track' so old cached studio facts keep serving (12.11)."""
+    key stays plain 'Track' so cached studio facts keep serving."""
     from unittest.mock import AsyncMock as AM
     cached_row = {"artist": "Nirvana", "track": "Come As You Are",
                   "album": "", "year": ""}
@@ -2261,3 +2262,25 @@ async def test_fact_button_live_key_separate_from_studio(app, fake_config):
     _get2.assert_any_await("Nirvana", "Come As You Are", "ru")
     texts = [c.args[0] for c in update.callback_query.message.reply_text.await_args_list]
     assert any("студийный факт" in t for t in texts)
+
+
+@pytest.mark.asyncio
+async def test_cached_send_survives_a_failing_status_delete(app):
+    """A failed status deletion after a cached file send must not count as a
+    failed send and start a re-download: the file is already out, so there is
+    nothing to download."""
+    cached = {"file_id": "file-cached", "artist": "Deep Purple", "track": "King of Dreams",
+              "album": "", "year": "", "genre": "", "bio": "", "artwork_url": ""}
+    media = MagicMock()
+    media.download_audio = AsyncMock()
+    out = _fake_search_out(candidates=[
+        Candidate("vbest", "Deep Purple - King of Dreams", "Deep Purple - Topic",
+                  260, 10 ** 6, score=1.0, match_score=0.9)], best_index=0)
+
+    context, status = await _run_finish_search(
+        app, out, media, cached_row=cached,
+        status_delete_se=RuntimeError("message to delete not found"))
+
+    media.download_audio.assert_not_awaited()
+    context.bot.send_audio.assert_awaited_once()
+    assert context.bot.send_audio.await_args.kwargs["audio"] == "file-cached"

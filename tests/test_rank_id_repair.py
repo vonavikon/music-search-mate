@@ -1,10 +1,10 @@
-"""Repair of malformed video ids in LLM#2 answers (2026-11-26).
+"""Repair of malformed video ids in LLM#2 answers.
 
-Prod, 26.11 14:33 MSK: «valentino rap song» on the site ended with a clarify.
-The ranker's answer carried the right song at 1.0, but its id field held the
-input list line: "video_id": "2. video_id=trU-S53fK04". No candidate matched,
-every score became 0 and the pool zeroed out. Two weeks of traces: 5 of 312
-rank answers start with an id that is not a clean 11 characters.
+Failure shape seen on the site: the ranker's answer carries the right song
+at 1.0, but its id field holds the input list line: "video_id":
+"2. video_id=trU-S53fK04". No candidate matches, every score becomes 0 and
+the pool zeroes out. In two weeks of traces 5 of 312 rank answers start
+with an id that is not a clean 11 characters.
 
 Conventions as in tests/test_music_quality_guards.py."""
 from unittest.mock import patch
@@ -19,8 +19,8 @@ from services.llm_search import (
     search_candidates,
 )
 
-# Шаг enrich идёт по настоящему коду до точки входа yt-dlp: молчаливый
-# YoutubeDL (общая фикстура conftest), extract_info -> None.
+# The enrich step runs through the real code up to the yt-dlp entry point:
+# a silent YoutubeDL (the shared conftest fixture), extract_info -> None.
 pytestmark = pytest.mark.usefixtures("no_ytdlp_network")
 
 _ID = "trU-S53fK04"
@@ -42,7 +42,7 @@ def _rank(scored, best_index=0):
 # ---------- the helper ----------
 
 @pytest.mark.parametrize("raw, want", [
-    ("2. video_id=" + _ID, _ID),                      # the prod answer
+    ("2. video_id=" + _ID, _ID),                      # the recorded answer
     ("video_id=" + _ID, _ID),
     (_ID + " (Official Music Video)", _ID),
     ("  " + _ID + "  ", _ID),
@@ -82,7 +82,7 @@ def _c(vid, title, channel, duration=240, views=100000):
 
 
 def _extract(track, queries):
-    """LLM#1 for the prod case: a track name, no artist named."""
+    """LLM#1 for the recorded case: a track name, no artist named."""
     return {
         "intro": "Ищу...", "intent": "this_track",
         "signals": {"language": "english", "era": None, "vocal": None,
@@ -94,7 +94,7 @@ def _extract(track, queries):
     }
 
 
-_RIGHT = "trU-S53fK04"       # 24kGoldn - Valentino: the model's #1 in the prod answer
+_RIGHT = "trU-S53fK04"       # 24kGoldn - Valentino: the model's #1 in the recorded answer
 _OTHER = "otheR0000001"
 # Neither channel fuzzy-matches the track name: no confident shortcut, the
 # pick is the LLM's.
@@ -121,15 +121,15 @@ async def test_search_keeps_the_models_pick_when_its_id_holds_the_list_line(both
 
 
 async def test_without_the_repair_the_models_record_never_attaches(bothub_client, caplog):
-    """The prod failure. With the repair switched off the id matches no
+    """The failure shape. With the repair switched off the id matches no
     candidate: the model's score and rationale are lost, and the right
-    upload stays on top only because it leads the list. On prod every score
-    was 0, the near-zero gate wiped the pool and the visitor got a clarify
-    while the model's #1 was the right song."""
+    upload stays on top only because it leads the list. When every score is
+    0, the near-zero gate wipes the pool and the visitor gets a clarify
+    while the model's #1 is the right song."""
     with patch.object(bothub_client, "chat_json") as mock_chat:
         mock_chat.side_effect = [_extract("Valentino", ["Valentino rap song"]), _answer()]
         with patch("services.llm_search.search_metadata", return_value=_ENTRIES):
-            with patch("services.llm_search._clean_rank_ids", lambda r: r):
+            with patch("services.llm_search._clean_rank_ids", lambda r, ids=(): r):
                 out = await search_candidates("valentino rap song", bothub_client)
 
     right = next(c for c in out.candidates if c.video_id == _RIGHT)

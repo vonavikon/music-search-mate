@@ -1,4 +1,4 @@
-"""Contract tests for the Stage 2a rank-prompt split (services/llm_search.py).
+"""Contract tests for the rank-prompt split (services/llm_search.py).
 
 Under test:
   - rank_prompt_for() maps intents to the focused prompts
@@ -13,7 +13,7 @@ Under test:
     duration window, TV-performance rejection, injection guard, generic
     need_clarify semantics, "ranked by score desc") is present in all three;
   - the JSON schema {...} block is byte-identical across the three prompts;
-  - no rule of the legacy combined prompt was dropped: every rule substring
+  - no rule of the legacy combined prompt is missing: every rule substring
     survives in the union of the three focused prompts.
 """
 import re
@@ -30,8 +30,8 @@ from services.llm_search import (
     rank_prompt_for,
 )
 
-# Signature rules — each names exactly one intent. (The exact-match-over-views
-# rule lives in the shared skeleton, inherited from the original prompt tail.)
+# Signature rules: each names exactly one intent. (The exact-match-over-views
+# rule lives in the shared skeleton.)
 _SIG_STRICT = ["Axl Rose", "сборные концерты и чужие исполнения"]
 _SIG_SIMILAR = ["САМ РЕФЕРЕНС = дисквалификация", "по ЗВУЧАНИЮ",
                 "не с жанровым ярлыком", "жанр или звучание важнее"]
@@ -47,8 +47,8 @@ _ALL = {
 
 def _json_schema_block(prompt: str) -> str:
     """The {...} JSON output schema of a rank prompt: the brace block right
-    after the 'Верни СТРОГО JSON' line. Raises (failing the test) when the
-    block is missing or malformed."""
+    after the 'Верни СТРОГО JSON' (RU: "Return STRICT JSON") line. Raises
+    (failing the test) when the block is missing or malformed."""
     m = re.search(r"Верни СТРОГО JSON[^\n]*\n(\{\n.*?\n\})\n", prompt, re.S)
     assert m, "the JSON schema block must follow the 'Верни СТРОГО JSON' line"
     return m.group(1)
@@ -64,7 +64,7 @@ def test_rank_prompt_for_canonical_intents():
 
 def test_rank_prompt_for_fallbacks():
     """None, empty and unknown intents keep the legacy combined prompt
-    ("mood" has its own focused prompt since Stage 2b)."""
+    ("mood" has its own focused prompt)."""
     assert rank_prompt_for(None) is SYSTEM_RANK
     assert rank_prompt_for("") is SYSTEM_RANK
     assert rank_prompt_for("totally_unknown") is SYSTEM_RANK
@@ -73,7 +73,7 @@ def test_rank_prompt_for_fallbacks():
 
 def test_rank_prompt_for_normalizes_like_the_router():
     """The same normalization route() applies: strip/lower + the variant
-    map — a variant-spelled extract ranks under its canonical prompt."""
+    map: a variant-spelled extract ranks under its canonical prompt."""
     assert rank_prompt_for("Similar") is SYSTEM_RANK_SIMILAR
     assert rank_prompt_for("  SIMILAR  ") is SYSTEM_RANK_SIMILAR
     assert rank_prompt_for("similar_tracks") is SYSTEM_RANK_SIMILAR
@@ -128,7 +128,7 @@ def test_shared_skeleton_in_every_prompt(name):
 
 def test_json_schema_block_identical_across_prompts():
     """The {...} JSON schema block is byte-identical across the three focused
-    prompts (and the legacy combined one — the skeleton was not reworded)."""
+    prompts and the legacy combined one."""
     blocks = {name: _json_schema_block(prompt) for name, (prompt, _) in _ALL.items()}
     assert len(set(blocks.values())) == 1
     assert _json_schema_block(SYSTEM_RANK) == next(iter(blocks.values()))
@@ -171,12 +171,12 @@ def test_no_rule_dropped_in_the_split():
         assert r in union, f"a rule of the combined prompt was dropped: {r!r}"
 
 
-# ════ 5. doctrine lines (acceptance s3): SIMILAR only ════
+# ════ 5. doctrine lines: SIMILAR only ════
 
-# The sonic-doctrine fix: the explicit anti-pattern (genre/era match with a
+# The sonic-doctrine lines: the explicit anti-pattern (genre/era match with a
 # different sound = weak; same sound from another genre = strong) and the
 # [neighbor?] empirical-marker legend. They deliberately live ONLY in
-# SYSTEM_RANK_SIMILAR — the marker is rendered for similar ranks alone, so
+# SYSTEM_RANK_SIMILAR: the marker is rendered for similar ranks alone, so
 # no other prompt (and not the verbatim legacy fallback) explains it.
 _DOCTRINE_SIMILAR = [
     "Жанр/эпоха совпадают, а звучание другое",
@@ -206,7 +206,7 @@ def test_doctrine_lines_absent_elsewhere():
             assert s not in prompt, f"{name} must not carry the SIMILAR doctrine line: {s!r}"
 
 
-# ════ 6. the scene-clip line (live-test F4): FROM_SOURCE only ════
+# ════ 6. the scene-clip line: FROM_SOURCE only ════
 # The reinforcement pairs the cat=film marker (rendered by _format_for_rank
 # from the enrich-pass Film & Animation category) with the title words the
 # deterministic demotion in from_source.py keys on.
@@ -216,8 +216,8 @@ _SIG_SCENE_CLIP_LINE = ("cat=film или словами сцены/фрагме�
 
 
 def test_scene_clip_line_present_in_from_source():
-    """FROM_SOURCE carries the scene-clip reinforcement (the ranker had no
-    scene signal in the candidate lines and put the movie clip first)."""
+    """FROM_SOURCE carries the scene-clip reinforcement (without a scene
+    signal in the candidate lines the ranker puts the movie clip first)."""
     assert _SIG_SCENE_CLIP_LINE in SYSTEM_RANK_FROM_SOURCE
 
 

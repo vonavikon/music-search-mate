@@ -23,7 +23,7 @@ Full quality video: [demo.mp4](assets/demo.mp4)
                         weapons, violence, self-harm, extremism) are cut here
                         and by a regex prefilter before the LLM
         ↓
-[youtube search]        yt-dlp runs the queries in parallel, ~20 raw candidates
+[youtube search]        yt-dlp runs three queries at a time, up to about 48 raw candidates
         ↓
 [filter + enrich]       dedup and cleanup; Last.fm tags, iTunes metadata and album artwork
         ↓
@@ -42,12 +42,14 @@ Behind that common spine, the tail of the flow is split by intent: a router (`se
 - **Feedback loop.** A "miss" tap remembers the rejected candidate and offers the next one; the follow-up search excludes what you already turned down.
 - **Moderation that survives tricks.** The request text is normalized before any check: NFKC plus folding of Latin and Cyrillic homoglyph lookalikes in both directions, so obfuscated spellings and prompt injections do not slip through.
 
+A recorded walkthrough of the web version: [how-it-works.mp4](https://github.com/vonavikon/music-search-mate-web/blob/main/docs/how-it-works.mp4).
+
 ## Features
 
 - **Search by description:** a concrete track, "something similar to X", or "that song from the movie/game/ad"; the LLM picks the intent and rewrites the query for search.
 - **Downloads by link:** audio or video from an allowlist of hosts (YouTube, SoundCloud, Bandcamp, VK; the allowlist exists because an open URL would turn the container into an SSRF proxy). Video quality is picked with buttons, 240p to 1440p, through a codec cascade from native mp4 to a merged fallback.
 - **2 GB files:** uploads go through a self-hosted local Bot API server; without it the standard Telegram cloud API caps files at 50 MB.
-- **Tagged audio:** sent as a file with canonical artist/title/album tags and embedded album artwork (iTunes artwork when available, video thumbnail as fallback). The download path prefers native AAC in m4a, remuxes without re-encoding when possible, falls back to mp3 320k.
+- **Tagged audio:** sent as a file with canonical artist/title/album tags and embedded album artwork (iTunes artwork when available, video thumbnail as fallback). The download path takes yt-dlp's best audio stream and converts it to m4a at top quality (remuxed as is when already AAC); mp3 320k is the fallback.
 - **Track card:** artwork, canonical artist, short bio, "hit / miss" buttons.
 - **Track facts:** the 💡 button fetches one web-grounded fact about the track via Perplexity sonar, cached for 30 days; repeated taps are free.
 - **Studio first:** live and concert recordings rank below studio versions; a live take only tops the list when no studio recording exists.
@@ -64,7 +66,7 @@ Behind that common spine, the tail of the flow is split by intent: a router (`se
 - **Instant repeats:** an identical clean query answered once is replayed from cache in ~0.1 s with no model calls; per-user no-repeat and studio-first guards still run on every replay.
 - **Right artist on cards:** when a video title hides the performer behind a film or series name ("Fight Club - This Is Your Life"), the card shows the real artist (The Dust Brothers), resolved via Last.fm.
 - **Prompt-injection gates:** known manipulation phrasings ("ignore previous instructions" and equivalents, attempts smuggled through the "not it:" restart channel, disguised spellings) never reach the search. With the easter-egg reaction off they are cut before the first LLM call (zero model calls); with it on, one call goes to the moderation verdict first. A separate prefilter stops destructive how-to requests dressed as song searches. The hostile-input battery (prompt extraction, evasions, injections) is part of the test suite.
-- **Localization:** RU/EN for errors, statuses, buttons, and the clarifying questions the LLM asks; switch with /lang.
+- **Localization:** RU/EN for errors, buttons and the opening status; several search stages and the clarifying questions are Russian only; switch with /lang.
 - **Limits, in pieces not gigabytes:** 20 requests an hour per user; per day 200 searches, 200 downloads by link, 30 videos, 100 audio sends and 2 facts (cache hits are free), plus global daily budgets for everyone. These are the code defaults; a deployment sets its own values by env.
 - **Commands:** `/start`, `/help`, `/new` (fresh search), `/lang` (RU or EN) and `/donate` (Telegram Stars) are in the menu; `/stats` is not in the menu and answers only the owner (`BOT_OWNER_ID`).
 - **What is stored:** search texts and "hit / miss" taps are kept for 180 days (`DATA_RETENTION_DAYS`), then deleted by a daily cleanup; a track fact is cached for 30 days.
@@ -73,13 +75,13 @@ Behind that common spine, the tail of the flow is split by intent: a router (`se
 
 ## Web site
 
-The same engine runs a public web site, [musicsearchmate.pro](https://musicsearchmate.pro) (a FastAPI app in `web/`). A search returns a track card, the whole track plays in a player docked at the bottom of the page, and the full tagged file can be downloaded (30 downloads a day per IP by default, `WEB_DOWNLOAD_DAILY_LIMIT`). The interface is in Russian and English. A link to a track on SoundCloud, Bandcamp or VK pasted into the search field opens a card too. A card can be shared by a link, `/t/<videoId>`, which comes with a track preview in messengers. Searches are limited to three an hour per visitor by default.
+The same engine runs a public web site, [musicsearchmate.pro](https://musicsearchmate.pro) (a FastAPI app that lives in the companion repository). A search returns a track card, the whole track plays in a player docked at the bottom of the page, and the full tagged file can be downloaded (30 downloads a day per IP by default, `WEB_DOWNLOAD_DAILY_LIMIT`). The interface is in Russian and English. A link to a track on SoundCloud, Bandcamp or VK pasted into the search field opens a card too. A card can be shared by a link, `/t/<videoId>`, which comes with a track preview in messengers. Searches are limited to three an hour per visitor by default.
 
 The site has its own public repository, [music-search-mate-web](https://github.com/vonavikon/music-search-mate-web), with its code and tests. This repository ships the bot and the shared engine.
 
 ## Installing from source
 
-You need Python 3.12+ and a bot token from @BotFather. The bot is not published as a package; source runs only. All LLM calls go through your own OpenAI-compatible gateway with your own key, and optional layers (Last.fm, Langfuse) use your keys too.
+You need Python 3.12+, ffmpeg and deno on PATH (yt-dlp needs deno for YouTube's JS challenge) and a bot token from @BotFather. The bot is not published as a package; source runs only. All LLM calls go through your own OpenAI-compatible gateway with your own key, and optional layers (Last.fm, Langfuse) use your keys too.
 
 ```bash
 python -m venv .venv
@@ -95,11 +97,12 @@ Keys in `.env`:
 - `BOTHUB_API_KEY` + `BOTHUB_BASE`: any OpenAI-compatible gateway. One model extracts and ranks (`LLM_MODEL`), another does web-grounded facts (`LLM_MODEL_SONAR`, empty disables the fact layer). `LLM_MODEL_PIPELINES` optionally sets a different chat model per intent (this_track / similar / mood / from_source / surprise); extraction always runs on `LLM_MODEL`, since the intent only exists after it answers.
 - `LASTFM_API_KEY`: optional; without it the Last.fm layer is skipped gracefully.
 - `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` / `LANGFUSE_HOST`: optional tracing; without keys tracing is off.
-- `TG_API_ID` / `TG_API_HASH` / `LOCAL_BOT_API_URL`: optional local Bot API server for files up to 2 GB (your own app credentials from my.telegram.org). Without it the 50 MB cloud limit applies. When switching a bot to the local server for the first time, call `logOut` against api.telegram.org once, or updates keep going to the cloud.
+- `TG_API_ID` / `TG_API_HASH` / `LOCAL_BOT_API_URL`: optional local Bot API server for files up to 2 GB (your own app credentials from my.telegram.org). Without it the 50 MB cloud limit applies. When switching a bot to the local server for the first time, call `logOut` against api.telegram.org once, or updates keep going to the cloud. Video downloads also read `VIDEO_MAX_FILESIZE` (default `50M`); set it to `2000M` to get large videos.
 
-Tests cover the bot and the engine (the site has its own suite in its repository) and run offline against mocks, no network needed. Beyond the unit suite, a live acceptance runner in the private repo (`scripts/acceptance_run.py`) replays scripted scenarios against the real YouTube, Last.fm and the model, including a battery of hostile requests (prompt injections, homoglyph and spaced-out evasions).
+Tests cover the bot and the engine (the site has its own suite in its repository) and run offline against mocks, no network needed. The suite includes a battery of hostile inputs (prompt injections, homoglyph and spaced-out evasions).
 
 ```bash
+.venv/bin/pip install -r requirements-dev.txt
 .venv/bin/python -m pytest -q
 ```
 
@@ -140,11 +143,6 @@ services/
                               bot's cards, bios and facts through it
   observability.py            circuit breaker for upstreams, PII redaction in logs
   tracing.py                  optional Langfuse tracing, one trace per search
-web/
-  app.py                      FastAPI site musicsearchmate.pro: search (JSON and SSE),
-                              audio stream of the track, file download, share pages, limits, events
-  pipeline.py                 the site's wrapper over the same engine (services/): card
-                              metadata and the refine pool
 config.py                     env config: models, limits, allowlists, retention
 tests/                        offline tests with mocks for the bot and the
                               engine; pytest

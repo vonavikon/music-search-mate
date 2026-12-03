@@ -1,20 +1,20 @@
-"""Единая политика внешних ссылок: кому сайт и бот доверяют ходить по ссылке.
+"""One policy for external links: whom the site and the bot trust to follow a link.
 
-Одна функция проверки хоста (allowed_link_host) для обоих продуктов: бот
-фильтрует ссылки из сообщений через неё (bot/handler.py::_url_host_allowed),
-сайт принимает по ней ссылки на трек в поле поиска. Раньше
-список был только у бота, и сайт ссылку отклонял вовсе.
+One host check function (allowed_link_host) for both products: the bot
+filters links from messages through it (bot/handler.py::_url_host_allowed),
+the site accepts links to a track in the search field by it.
 
-Правило: схема http или https, в адресе нет имени пользователя (лайковые
-данные после @, как в https://soundcloud.com@evil.example), порт не указан
-или 443, хост совпадает с разрешённым или является его поддоменом. Хост
-сравнивается целиком: soundcloud.com.evil.example и evilsoundcloud.com не
-проходят.
+The rule: the scheme is http or https, the address has no user name (login
+like data after @, as in https://soundcloud.com@evil.example), the port is
+not given or is 443, the host equals an allowed one or is its subdomain.
+The host is compared as a whole: soundcloud.com.evil.example and
+evilsoundcloud.com do not pass.
 
-Здесь же каноническая форма ссылки и идентификатор ссылки сайта: 11 знаков
-[A-Za-z0-9_-], детерминированный из площадки и канонического адреса, чтобы
-одна и та же ссылка давала один идентификатор (очередь, ссылка шэринга и
-«Не то» работают с ним как с идентификатором видео).
+The canonical form of a link and the link identifier of the site live here
+too: 11 characters [A-Za-z0-9_-], deterministic from the platform and the
+canonical address, so that the same link gives one identifier (the queue,
+the sharing link and the miss button, «Не то», work with it as with a
+video identifier).
 """
 from __future__ import annotations
 
@@ -27,8 +27,8 @@ import config
 
 LINK_PLATFORMS = ("soundcloud", "bandcamp", "vk")
 
-# какой хост какая площадка; порядок важен: music.vk.com раньше vk.com,
-# потому что проверка идёт по суффиксу
+# which host is which platform; order matters: music.vk.com before vk.com,
+# because the check goes by suffix
 _PLATFORM_HOSTS = (
     ("soundcloud", ("soundcloud.com",)),
     ("bandcamp", ("bandcamp.com",)),
@@ -39,9 +39,9 @@ _LINK_ID_LEN = 11
 
 
 def _parts(url: str):
-    """(host, остальное urlsplit) для структурно верной http(s)-ссылки без
-    данных пользователя и с портом 443 или без порта; иначе None. Хост списка
-    здесь не проверяется: это делает allowed_link_host."""
+    """(host, the rest of urlsplit) for a structurally valid http(s) link
+    without user data and with port 443 or without a port; else None. The
+    host of the list is not checked here: allowed_link_host does it."""
     if not isinstance(url, str):
         return None
     try:
@@ -69,10 +69,10 @@ def _parts(url: str):
 
 
 def allowed_link_host(url: str, hosts: Iterable[str]) -> bool:
-    """True, когда ссылка структурно верна и её хост равен разрешённому или
-    кончается на «.разрешённый». Список нормализуется так же, как хост
-    (регистр и края). Неверный порт, чужая схема, данные пользователя и
-    всё, что не похоже на ссылку, дают False; исключений не бросает."""
+    """True when the link is structurally valid and its host equals an allowed
+    one or ends with ".allowed". The list is normalized like the host (case
+    and edges). A wrong port, a foreign scheme, user data and everything
+    that does not look like a link give False; it raises nothing."""
     parsed = _parts(url)
     if parsed is None:
         return False
@@ -87,8 +87,8 @@ def allowed_link_host(url: str, hosts: Iterable[str]) -> bool:
 
 
 def link_platform(url: str) -> str | None:
-    """Площадка ссылки по её хосту: "soundcloud", "bandcamp" или "vk";
-    None для остальных сайтов."""
+    """The platform of the link by its host: "soundcloud", "bandcamp" or "vk";
+    None for other sites."""
     parsed = _parts(url)
     if parsed is None:
         return None
@@ -101,11 +101,11 @@ def link_platform(url: str) -> str | None:
 
 
 def canonical_link_url(url: str) -> str | None:
-    """Канонический адрес, под которым ссылка хранится и идёт в движок:
-    https, хост в нижнем регистре, без порта 443, без решётки, без косой
-    черты в конце пути; у SoundCloud параметр ?in= (плейлист, из которого
-    пришли) отбрасывается, остальные параметры остаются как написаны.
-    None для того, что политика отклоняет структурно."""
+    """The canonical address under which the link is stored and goes to the
+    engine: https, the host in lower case, without port 443, without the
+    hash, without a slash at the end of the path; for SoundCloud the ?in=
+    parameter (the playlist the visitor came from) is dropped, the other
+    parameters stay as written. None for what the policy refuses structurally."""
     parsed = _parts(url)
     if parsed is None:
         return None
@@ -125,11 +125,11 @@ def canonical_link_url(url: str) -> str | None:
 
 
 def link_id_for(platform: str, url: str, attempt: int = 0) -> str:
-    """Идентификатор ссылки: окно в 11 знаков из base64url(sha256(площадка +
-    перевод строки + адрес)) без дополнения. Первое окно (attempt 0)
-    обычное; при совпадении с уже занятым идентификатором хранилище берёт
-    следующее (attempt 1, 2). В дайджесте 43 знака, поэтому четвёртое окно
-    (attempt 3) выходит короче и идентификатором не считается."""
+    """The link identifier: an 11 character window of base64url(sha256(platform +
+    newline + address)) without padding. The first window (attempt 0) is the
+    ordinary one; on a clash with an identifier already taken the store takes
+    the next one (attempt 1, 2). The digest has 43 characters, so the fourth
+    window (attempt 3) comes out shorter and does not count as an identifier."""
     digest = base64.urlsafe_b64encode(
         hashlib.sha256(f"{platform}\n{url}".encode("utf-8")).digest()
     ).decode("ascii").rstrip("=")
@@ -137,17 +137,16 @@ def link_id_for(platform: str, url: str, attempt: int = 0) -> str:
 
 
 def valid_link_id(link_id) -> bool:
-    """Ровно 11 знаков [A-Za-z0-9_-]: то, с чем хранилище и маршруты готовы
-    работать; остальное до базы не доходит."""
+    """Exactly 11 characters [A-Za-z0-9_-]: what the store and the routes are
+    ready to work with; the rest does not reach the database."""
     return (isinstance(link_id, str) and len(link_id) == _LINK_ID_LEN
             and all(c.isalnum() and c.isascii() or c in "_-" for c in link_id))
 
 
 def parse_link(url: str, hosts: Iterable[str] | None = None) -> tuple[str, str] | None:
-    """(площадка, канонический адрес) для ссылки на разрешённый хост или
-    None: чужой сайт, неверная структура, YouTube (он ходит своим путём по
-    идентификатору видео). Список хостов по умолчанию — сайтовый
-    config.LINK_HOSTS."""
+    """(platform, canonical address) for a link to an allowed host, or None:
+    a foreign site, a wrong structure, YouTube (it goes its own way by the
+    video identifier). The default host list is config.LINK_HOSTS."""
     if not allowed_link_host(url, config.LINK_HOSTS if hosts is None else hosts):
         return None
     platform = link_platform(url)

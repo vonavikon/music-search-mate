@@ -1,31 +1,31 @@
-"""Exact-repeat search cache for the bot (П1; port of web/search_cache.py).
+"""Exact-repeat search cache for the bot (port of web/search_cache.py).
 
 A CLEAN first search whose normalized text was answered before is replayed
-from SQLite — no LLM, no ytsearch. Only the cacheable shape is ever
+from SQLite: no LLM, no ytsearch. Only the cacheable shape is ever
 consulted/written (bot/handler.py decides: no chat context, no refinement
 exclusions, no "Не то:" miss-chain tail, no surprise); refinements and
 miss chains always run the live pipeline.
 
-Key = "v{SCHEMA_VERSION}:" + sha256( norm(desc) + "|" + lang ), where norm
-is NFKC, lower, ё->е, whitespace collapse, trailing punctuation strip
+Key = "v{SCHEMA_VERSION}:" + sha256(norm(desc) + "|" + lang), where norm
+is NFKC, lower, "ё" -> "е", whitespace collapse, trailing punctuation strip
 (.,!?;: and «…»). The version prefix is the bot-side analogue of the web
 schema sweep: an algorithm bump (to_payload/from_payload change, guard
-change) bumps SCHEMA_VERSION and orphans every old row — they are never
+change) bumps SCHEMA_VERSION and orphans every old row: they are never
 read again and age out via the TTL sweep.
 
 Storage: a SEPARATE file DATA_DIR/bot-search-cache.db (not a table in
 music-search.db, and NOT web/search_cache.py's search-cache.db: the web
 app defaults to the same DATA_DIR and its engine owns that filename with
-an incompatible same-named table — sharing would silently kill both,
+an incompatible same-named table, sharing would silently kill both,
 since each engine swallows schema errors). A cache reset is one file
 deleted, analytics intact. TTL SEARCH_CACHE_TTL_DAYS (default 30; 0 =
 everything expired at once), startup sweep + lazy per-key expiry on get.
 WAL journal. Values above 64 KB are never stored. Every error is
-swallowed and logged — the cache has no right to break a search.
+swallowed and logged: the cache has no right to break a search.
 
 Replay guards (replay_guard, run by the handler on every hit, no LLM):
 the stored answer is SHARED across users, but a replay must respect
-per-user freshness and the owner's live-demotion doctrine:
+per-user freshness and live demotion:
 - no-repeat: when the stored best was delivered recently to THIS user,
   shift to the first fresh candidate scoring >= _FRESH_MIN_SCORE (the
   search_candidates choke-point logic, mirrored);
@@ -55,25 +55,12 @@ log = logging.getLogger(__name__)
 
 # Bump when to_payload/from_payload or a guard changes shape/behavior: the
 # key prefix changes with it and old rows become unreachable orphans.
-# (2026-11-18) RANK_GEN: bumped whenever a wave changes ranking/delivery
-# semantics (officials-only, variants, provenance 17.11) - old cached
-# answers must die with the same deploy that ships the new behavior.
-# (2026-11-24) v3: the official preference guard for «похожее»,
-# the rank-tail demotion tags (ref_banned / live_demoted ride on the stored
-# candidates) and the pick that follows the LLM's own candidate (the
-# reference ban and the live demotion no longer re-point best_index by list
-# position) - an answer stored before them may carry a lost pick.
-# (2026-11-27, wave 44) v4: the typo rescue (a misspelled artist + title now
-# answers with the real song as this_track instead of invented «similar»
-# songs), the one-word «artist or song» choice (the ranker decides instead
-# of the artist-only scope), the rerank near-zero gate and the malformed
-# rank-id repair - answers stored under v3 replay the old reading.
 SCHEMA_VERSION = 4
 _KEY_PREFIX = f"v{SCHEMA_VERSION}:"
 
 DEFAULT_TTL_DAYS = 30.0
 # A normal payload is a few KB (candidates + verdicts); above 64 KB the
-# answer is pathological — storing it is pointless (as in the web engine).
+# answer is pathological - storing it is pointless (as in the web engine).
 _MAX_VALUE_BYTES = 65536
 
 # Trailing punctuation that does not change a repeat's meaning.
@@ -84,7 +71,7 @@ _WS_RE = re.compile(r"\s+")
 # no-repeat shift inside search_candidates): a fresh candidate must score
 # at least this high to replace a recently delivered best. llm_search
 # defines it as a function-local constant, so it cannot be imported
-# without touching that module — keep the two values in sync manually.
+# without touching that module - keep the two values in sync manually.
 _FRESH_MIN_SCORE = 0.45
 
 _SCHEMA = """
@@ -102,9 +89,10 @@ CREATE INDEX IF NOT EXISTS idx_search_cache_created ON search_cache(created_ts);
 # ---------- keys ----------
 
 def normalize_query(q: str) -> str:
-    """NFKC -> lower -> ё->е -> whitespace collapse -> strip trailing
+    """NFKC -> lower -> "ё" -> "е" -> whitespace collapse -> strip trailing
     punctuation. Order matters: collapse spaces BEFORE cutting the tail,
-    or «слова .» keeps a trailing space after the dot goes."""
+    or a text like «слова .» ("words .") keeps a trailing space after the
+    dot goes."""
     s = unicodedata.normalize("NFKC", q or "").lower().replace("ё", "е")
     s = _WS_RE.sub(" ", s).strip()
     return s.strip(_STRIP_PUNCT + " \t")
@@ -122,11 +110,11 @@ def is_cacheable(desc: str, intent: str | None) -> bool:
     """The desc may be served from / written to the exact-repeat cache.
 
     False for: the "Не то:" miss-chain tail (desc2 in the handler's miss
-    re-search — a refinement, never a fresh first search); surprise in any
-    form — «удиви»/«surprise» in the normalized desc (the ask) or
+    re-search - a refinement, never a fresh first search); surprise in any
+    form - «удиви»/«surprise» in the normalized desc (the ask) or
     intent == "surprise" in the produced answer (the LLM's classification;
     surprise must stay fresh every time, its pool is personal history);
-    descs above 200 chars (pasted lyrics / paragraphs — no exact repeats).
+    descs above 200 chars (pasted lyrics / paragraphs - no exact repeats).
     """
     d = desc or ""
     if not d.strip():
@@ -152,11 +140,11 @@ _CANDIDATE_FIELDS = (
     "video_id", "title", "channel", "duration", "views",
     "score", "rationale", "is_noise", "match_score", "match_reasons",
     "source", "url", "fallback_url", "canonical_year", "canonical_album",
-    # (2026-11-24) rank-tail demotion tags: the replay guards below read
+    # rank-tail demotion tags: the replay guards below read
     # them to keep the banned reference and live recordings last
     "ref_banned", "live_demoted",
 )
-# Every SearchOut field except trace (a live SearchTrace object — never
+# Every SearchOut field except trace (a live SearchTrace object - never
 # serializable; a replayed answer carries none, which _finish_search
 # already tolerates) and latency_ms (per-request, set by _do_search).
 _OUT_FIELDS = (
@@ -229,25 +217,19 @@ async def _demote_live(out) -> None:
     records. An explicitly requested live version carries is_noise=False
     and stays put.
 
-    (2026-11-24, review) what the rank tail demoted BY POSITION
-    also includes the banned similar reference (the ref_banned tag on the
-    stored candidate), whose score is untouched: a plain score sort here
-    pulled it back over a freshly stored answer.
-
-    (2026-11-25) the rank tail now sorts by ONE key and
+    The rank tail sorts by ONE key and
     settles the pick by rule; the replay mirrors both, so a replayed
     answer is the stored answer:
       - key (is_reference, is_live, -score): studio records, then live
-        recordings, then the banned reference — the reference is last;
+        recordings, then the banned reference - the reference is last;
       - pick: one that is the reference steps down to the first
         non-reference; one that is live to the first candidate that is
-        neither (a live pick with no such candidate keeps its slot — the
+        neither (a live pick with no such candidate keeps its slot - the
         escape clause); else the pick keeps its own slot."""
     from services.pipelines.legacy import LIVE_RE, _is_live_channel
 
-    # Канальная половина детектора — как в live demotion основного
-    # пайплайна (инцидент 14.11: pendulumlive с чистым title): title-маркер
-    # ИЛИ слитный live-канал.
+    # The channel half of the detector, as in the live demotion of the main
+    # pipeline: the title marker OR a fused live channel.
     def _live(c) -> bool:
         return bool(getattr(c, "is_noise", False)) and bool(
             LIVE_RE.search(c.title or "") or _is_live_channel(c.channel or ""))
@@ -280,11 +262,11 @@ async def _shift_recent(out, user_id: int | None) -> None:
     point: when the stored best was delivered recently to THIS user (the
     cache is shared, deliveries are not), shift to the first fresh
     candidate with score >= _FRESH_MIN_SCORE; an honest repeat otherwise.
-    this_track is exempt — an explicit track ask is an explicit wish.
+    this_track is exempt - an explicit track ask is an explicit wish.
 
-    (2026-11-24, review) a candidate the rank tail demoted by
+    A candidate the rank tail demoted by
     position (the banned reference, a live recording) keeps its score and
-    can sit first among the fresh ones — it never takes the slot (the
+    can sit first among the fresh ones - it never takes the slot (the
     same skip as the choke point)."""
     from services.llm_search import _is_tail_demoted, _title_tokens, _same_record
     from services.pipelines import _normalize_intent
@@ -336,7 +318,7 @@ class _SearchCache:
     connection like meta_cache): the bot's one-shot tools and tests must
     never be pinned by the non-daemon aiosqlite worker thread, and WAL
     lives in the DB file, so nothing is lost. Every method swallows
-    exceptions — a cache miss is the worst outcome."""
+    exceptions - a cache miss is the worst outcome."""
 
     def __init__(self) -> None:
         self._ttl_sec = max(0.0, _env_float(
@@ -362,7 +344,7 @@ class _SearchCache:
             yield conn
 
     async def _sweep_expired(self, db) -> None:
-        """Delete everything expired — current and orphaned-prefix rows
+        """Delete everything expired - current and orphaned-prefix rows
         alike (orphans carry created_ts too, so they age out here instead
         of lingering forever); afterwards get() expires lazily per key."""
         await db.execute(
@@ -371,7 +353,7 @@ class _SearchCache:
         await db.commit()
 
     async def init(self) -> None:
-        """Create the schema + TTL sweep. Idempotent — every call
+        """Create the schema + TTL sweep. Idempotent - every call
         re-sweeps (a restart with an expired cache is fixed immediately,
         not by the first get); errors swallowed."""
         try:

@@ -11,17 +11,17 @@ TEMP_DIR = BASE_DIR / "temp"
 LOGS_DIR = BASE_DIR / "logs"
 DB_PATH = DATA_DIR / "music-search.db"
 
-# Хосты, по которым бот готов ходить по ссылке из сообщения: фильтр от
-# запросов внутрь контейнера (только музыкальные площадки, поддомены тоже).
-# Политика одна для бота и сайта: services/url_policy.py.
+# Hosts the bot is ready to follow from a link in a message: a filter against
+# requests into the container (music platforms only, subdomains too).
+# One policy for the bot and the site: services/url_policy.py.
 URL_ALLOWED_HOSTS_DEFAULT = (
     "youtube.com", "youtu.be", "music.youtube.com",
     "soundcloud.com", "bandcamp.com", "vk.com", "vk.ru", "vk.video",
     "music.vk.com",
 )
-# Хосты, из которых сайт открывает карточку по ссылке в поле поиска:
-# те же площадки, кроме YouTube, его видео ходят своим путём по
-# идентификатору видео.
+# Hosts for which the site opens a card from a link in the search field:
+# the same platforms except YouTube, its videos go their own way by the
+# video identifier.
 LINK_HOSTS = ("soundcloud.com", "bandcamp.com", "vk.com", "vk.ru",
               "vk.video", "music.vk.com")
 
@@ -50,9 +50,9 @@ class Config:
     search_daily_limit: int
     url_daily_limit: int
     global_daily_search_budget: int  # shared across all users
-    # Button-triggered facts (sonar at $0.008/call) and videos are counted per item, not in gigabytes
+    # Button-triggered facts and videos are counted per item, not in gigabytes
     fact_daily_limit: int            # sonar facts per user per day (cache is free)
-    global_daily_fact_budget: int    # across all users: ~$1/day at $0.008/call
+    global_daily_fact_budget: int    # across all users
     video_daily_limit: int           # video files per user per day
     sends_daily_limit: int           # audio sends per user per day (anti-abuse for "Not it"/"Similar" chains)
     # SSRF filter: yt-dlp only goes to allowed hosts
@@ -87,7 +87,7 @@ PIPELINE_MODEL_INTENTS = ("this_track", "similar", "mood", "from_source", "surpr
 
 
 def parse_pipeline_models(raw: str, default: str) -> dict:
-    """LLM_MODEL_PIPELINES="this_track=m1,similar=m2" -> {intent: model} for
+    """LLM_MODEL_PIPELINES="this_track=model-a,similar=model-b" -> {intent: model} for
     the five pipeline intents, missing keys filled with the global `default`
     (empty/absent env -> every pipeline equals the global model). Garbage
     entries (no '=' or an empty side) are skipped silently, the same

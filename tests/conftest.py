@@ -1,9 +1,9 @@
 """Pytest fixtures providing a mocked test pipeline.
 
-Герметичность набора (волна 45), всё ниже в этом файле:
-  * `_no_network` — ни один тест не ходит в сеть, попытка роняет тест;
-  * `_no_dev_env` — без .env разработчика: ключи пустые или заглушки;
-  * `no_ytdlp_network` — общая подмена точки входа yt-dlp (подключать явно).
+The suite is hermetic, and everything below in this file serves that:
+  * `_no_network`: no test reaches the network, an attempt fails the test;
+  * `_no_dev_env`: no developer .env, keys are empty or stubs;
+  * `no_ytdlp_network`: shared replacement of the yt-dlp entry point (opt-in).
 """
 import errno
 import importlib.util as _importlib_util
@@ -20,15 +20,9 @@ from telegram.request import BaseRequest
 
 from config import Config
 
-# --- Тесты сайта: tests/web и tests/test_remote_meta_cache.py -------------------
-# В этом репозитории исходники сайта лежат в git вместе с тестами (web/ вошёл
-# в git 23.11.2026). Оговорка ниже — страховка для выкладок без кода сайта.
-# Публичное зеркало бота (music-search-mate) с 27.11.2026 не вывозит ни web/,
-# ни тесты сайта: у сайта свой публичный репозиторий (music-search-mate-web).
-# Раньше тесты сайта оставались в зеркале без кода, сборка падала на импорте
-# (35 ошибок с 11.11.2026), и из-за этого не выполнялся ни один тест, включая
-# тесты бота. Когда кода сайта нет на диске, тесты сайта пропускаются, и об
-# этом пишется строка в итог.
+# --- Site tests: tests/web and tests/test_remote_meta_cache.py -------------------
+# When the site code is absent on disk, the site tests are skipped and a line
+# about it goes into the summary.
 
 _SITE_SENTINEL = "web.pipeline"
 _SITE_TESTS = ("tests/web", "tests/test_remote_meta_cache.py")
@@ -64,29 +58,32 @@ def pytest_terminal_summary(terminalreporter, exitstatus, config):
 
 @pytest.hookimpl(trylast=True)
 def pytest_sessionfinish(session, exitstatus):
-    """Попытка вне теста (поток, переживший свой тест; сборка) — тоже провал:
-    счётчик теста её уже не увидит, а прогон не должен остаться зелёным."""
+    """An attempt outside any test (a thread that outlived its test; collection)
+    is a failure too: the test counter does not see it, but the run must not
+    stay green."""
     with _net_lock:
         stray = list(_net_stray)
     if stray:
         raise pytest.UsageError(f"код пытался в сеть вне теста: {stray[:5]}")
 
 
-# ---------- запрет сети: набор её не покидает -----------------------------------
-# Одно правило на каждый тест. Подключение к AF_INET/AF_INET6, разрешение имени
-# и датаграмма наружу отклоняются и СЧИТАЮТСЯ; тест, при котором была попытка,
-# падает на teardown с именем адреса — даже если код проглотил исключение
-# (fail-soft слои движка и сайта глотают его молча: до запрета 57 тестов
-# уходили в DNS по-настоящему, и все были зелёные).
+# ---------- no network: the suite stays inside ---------------------------------
+# One rule for every test. A connect to AF_INET/AF_INET6, a name lookup and
+# an outgoing datagram are refused and COUNTED; a test during which an attempt
+# happened fails at teardown with the address in the message, even when the
+# code swallowed the exception (the fail-soft layers of the engine and the
+# site swallow it silently).
 #
-# Запрет держится весь процесс, а не время фикстуры: yt-dlp работает в потоках
-# executor'а, и поток, переживший свой тест, не должен найти сеть открытой.
-# Подмены стоят на модуле и классе socket и не снимаются до конца прогона.
-# AF_UNIX не трогаем: asyncio будит себя через socketpair.
+# The ban lasts for the whole process, not for the lifetime of a fixture:
+# yt-dlp works in executor threads, and a thread that outlived its test must
+# not find the network open. The replacements sit on the socket module and
+# class and stay until the end of the run. AF_UNIX is left alone: asyncio
+# wakes itself through a socketpair.
 #
-# Код получает правдоподобный отказ (gaierror на разрешении имени,
-# ConnectionRefusedError на подключении), а не RuntimeError: пути «сети нет»
-# идут так же, как в проде без сети. Единственный признак нарушения — счётчик.
+# The code gets a plausible failure (gaierror on a name lookup,
+# ConnectionRefusedError on a connect), not RuntimeError: the "no network"
+# paths run as they do in production without a network. The only sign of a
+# violation is the counter.
 
 _NET_FAMILIES = (socket.AF_INET, getattr(socket, "AF_INET6", object()))
 _NET_LOOKUPS = ("getaddrinfo", "gethostbyname", "gethostbyname_ex",
@@ -94,16 +91,16 @@ _NET_LOOKUPS = ("getaddrinfo", "gethostbyname", "gethostbyname_ex",
 _NET_EAI = getattr(socket, "EAI_NONAME", -2)
 _net_lock = threading.Lock()
 _net_installed = False
-_net_test = None            # nodeid выполняющегося теста; None = теста нет
-_net_attempts = []          # попытки текущего теста
-_net_stray = []             # попытки вне теста: сборка, поток, переживший тест
+_net_test = None            # nodeid of the running test; None = no test
+_net_attempts = []          # attempts of the current test
+_net_stray = []             # attempts outside a test: collection, a thread outliving its test
 _net_total = 0
-_net_dirty = 0              # тесты, при которых была попытка
+_net_dirty = 0              # tests during which an attempt happened
 _net_main = threading.get_ident()
 
 
 def _net_address(address) -> str:
-    """Имя адреса одной строкой: ('www.youtube.com', 443) -> www.youtube.com:443."""
+    """Address as one line: ('www.youtube.com', 443) -> www.youtube.com:443."""
     if (isinstance(address, tuple) and len(address) >= 2
             and not isinstance(address[1], tuple)):
         host, port = address[0], address[1]
@@ -114,7 +111,7 @@ def _net_address(address) -> str:
 
 
 def _net_refused(kind: str, address) -> str:
-    """Считает попытку и возвращает текст отказа (он же — имя адреса)."""
+    """Counts an attempt and returns the refusal text (also the address name)."""
     where = ""
     if threading.get_ident() != _net_main:
         where = f" [поток {threading.current_thread().name}]"
@@ -125,7 +122,7 @@ def _net_refused(kind: str, address) -> str:
 
 
 def _net_install() -> None:
-    """Ставит запрет на процесс: первым тестом, один раз за прогон."""
+    """Installs the ban on the process: by the first test, once per run."""
     global _net_installed
     if _net_installed:
         return
@@ -143,7 +140,7 @@ def _net_install() -> None:
     def _connect_ex(self, address, *args, **kwargs):
         if self.family in _NET_FAMILIES:
             _net_refused("connect_ex", address)
-            return errno.ECONNREFUSED      # контракт connect_ex: errno, без исключения
+            return errno.ECONNREFUSED      # connect_ex contract: errno, no exception
         return connect_ex(self, address, *args, **kwargs)
 
     def _sendto(self, data, *args, **kwargs):
@@ -173,11 +170,12 @@ def _net_install() -> None:
 
 @pytest.fixture(autouse=True)
 def _no_network(request):
-    """Без сети на время каждого теста: попытка роняет тест на teardown.
+    """No network for the duration of every test: an attempt fails the test
+    at teardown.
 
-    Отдаёт список попыток этого теста («kind адрес»): проверка самой защиты
-    читает его через эту фикстуру и чистит; остальным тестам список не нужен
-    — нарушение видно в падении."""
+    Yields the list of attempts of this test ("kind address"): the test of
+    the guard itself reads it through this fixture and clears it; other tests
+    do not need the list, a violation shows as the failure."""
     global _net_test, _net_total, _net_dirty
     _net_install()
     with _net_lock:
@@ -232,7 +230,7 @@ class RecordingRequest(BaseRequest):
     def token(self) -> str:
         return self._token
 
-    # PTB 22.x: BaseRequest gained abstract timeout properties — stub them
+    # PTB 22.x: BaseRequest has abstract timeout properties: stub them
     @property
     def read_timeout(self):
         return 5.0
@@ -369,12 +367,11 @@ async def app(fake_config, bot):
 
 @pytest.fixture(autouse=True)
 def _store_in_tmp(tmp_path, monkeypatch):
-    """База движка у каждого теста своя, в tmp, со схемой. services.store
-    импортирует DB_PATH из config при загрузке модуля, поэтому патч одного
-    config.DB_PATH не действовал: тесты бота писали в настоящий
-    data/music-search.db разработчика (найдено 27.11.2026 по времени файла).
-    В CI, где этого файла нет, набор и так зелёный, значит пустая база никого
-    не ломает; схема создаётся, чтобы store-функции вели себя как в бою."""
+    """Every test gets its own engine database, in tmp, with the schema.
+    services.store imports DB_PATH from config at module load, so patching
+    config.DB_PATH alone has no effect. An empty database breaks no test (the
+    suite is green with it in CI); the schema is created so that store
+    functions behave as in production."""
     db_file = tmp_path / "music-search.db"
     monkeypatch.setattr("services.store.DB_PATH", str(db_file))
     from services import store as _store
@@ -403,8 +400,8 @@ def bothub_client(fake_config):
 
 @pytest.fixture(autouse=True)
 def _no_yt_suggest_network(monkeypatch):
-    """B3: the this_track pipeline calls YouTube's search-suggest endpoint
-    (services/suggest.py). Cut its HTTP layer for EVERY test — the suite is
+    """The this_track pipeline calls YouTube's search-suggest endpoint
+    (services/suggest.py). Cut its HTTP layer for EVERY test: the suite is
     hermetic, a down endpoint makes yt_suggest fail-soft to []. Tests that
     exercise suggest patch services.suggest._fetch / yt_suggest themselves;
     the cache is reset around each test so cached results never leak between
@@ -421,8 +418,8 @@ def _no_yt_suggest_network(monkeypatch):
 
 
 class _SilentYoutubeDL:
-    """Точка входа yt-dlp, заменённая на молчаливую: services/search.py зовёт
-    yt_dlp.YoutubeDL(opts) как контекст-менеджер и extract_info(url)."""
+    """Silent replacement of the yt-dlp entry point: services/search.py calls
+    yt_dlp.YoutubeDL(opts) as a context manager and extract_info(url)."""
 
     def __init__(self, opts=None, *args, **kwargs):
         self.opts = opts
@@ -439,34 +436,32 @@ class _SilentYoutubeDL:
 
 @pytest.fixture
 def no_ytdlp_network(monkeypatch):
-    """Шаг enrich офлайн: настоящий yt_dlp.YoutubeDL заменён молчаливым
-    (extract_info -> None). Сам `_extract_info_no_dl`, enrich_candidates и
-    пайплайн остаются настоящими — подмена ровно внешнего слоя. Подключать
-    явно: pytestmark = pytest.mark.usefixtures("no_ytdlp_network")."""
+    """The enrich step offline: the real yt_dlp.YoutubeDL is replaced by the
+    silent one (extract_info -> None). `_extract_info_no_dl`, enrich_candidates
+    and the pipeline stay real, only the outer layer is replaced. Opt-in:
+    pytestmark = pytest.mark.usefixtures("no_ytdlp_network")."""
     import yt_dlp
 
     monkeypatch.setattr(yt_dlp, "YoutubeDL", _SilentYoutubeDL)
 
 
-# ---------- без .env разработчика ----------------------------------------------
-# config.load_config() и web.pipeline._build_config() зовут dotenv.load_dotenv().
-# Рядом с тестами лежит настоящий .env, и его ключи (BOT_TOKEN, BOTHUB_API_KEY,
-# LASTFM_API_KEY, WEB_GA4_*) попадали в процесс тестов: несколько тестов
-# проходили только с ними. Здесь load_dotenv не читает ни одного файла, а
-# внешние ключи стоят пустыми или заглушками на весь прогон; тест, которому
-# нужен ключ, выставляет его сам (monkeypatch.setenv поверх).
+# ---------- without the developer .env ------------------------------------------
+# config.load_config() and web.pipeline._build_config() call dotenv.load_dotenv().
+# Here load_dotenv reads no file, and the external keys are empty or stubs for
+# the whole run; a test that needs a key sets it itself (monkeypatch.setenv on
+# top).
 _ENV_STUBS = {
-    # обязательные для config.load_config(): заглушки, не настоящие ключи
+    # required by config.load_config(): stubs, not real keys
     "BOT_TOKEN": "123456789:TEST-TOKEN-XXXXXXXXXXXXXXXXXXXXXXXXXXXX",
-    "BOTHUB_API_KEY": "",      # пустой = движок идёт в raw-поиск без LLM
-    "LASTFM_API_KEY": "",      # пустой = слой Last.fm выключен
+    "BOTHUB_API_KEY": "",      # empty = the engine goes to raw search without an LLM
+    "LASTFM_API_KEY": "",      # empty = the Last.fm layer is off
     "TG_API_HASH": "",
-    # трейсинг и аналитика выключены: экспортёрам нечего отправлять
+    # tracing and analytics are off: the exporters have nothing to send
     "LANGFUSE_PUBLIC_KEY": "", "LANGFUSE_SECRET_KEY": "",
     "LANGFUSE_HOST": "", "LANGFUSE_BASE_URL": "",
     "WEB_LANGFUSE_PUBLIC_KEY": "", "WEB_LANGFUSE_SECRET_KEY": "",
     "WEB_GA4_MEASUREMENT_ID": "", "WEB_GA4_API_SECRET": "",
-    # общий кеш метаданных и cookies yt-dlp — только явной рукой теста
+    # shared metadata cache and yt-dlp cookies: only when a test sets them
     "MSM_CACHE_TOKEN": "", "MSM_CACHE_TOKEN_FILE": "", "MSM_CACHE_URL": "",
     "YTDLP_COOKIEFILE": "",
 }
@@ -478,7 +473,7 @@ def _no_dev_env():
     import dotenv.main
 
     def _no_dotenv(*args, **kwargs):
-        return False        # контракт load_dotenv: ни одной переменной не выставлено
+        return False        # load_dotenv contract: False = no variable set
 
     real_load_dotenv = dotenv.main.load_dotenv
     mp = pytest.MonkeyPatch()
@@ -489,10 +484,10 @@ def _no_dev_env():
         mp.setattr(dotenv, "find_dotenv", lambda *a, **kw: "")
         mp.setattr(dotenv.main, "load_dotenv", _no_dotenv)
         mp.setattr(dotenv, "load_dotenv", _no_dotenv)
-        # модули, импортированные во время сборки (config.py), уже унесли
-        # настоящую функцию в своё имя — подменяем и эти ссылки. Читаем
-        # __dict__, а не getattr: у ленивых модулей (yt_dlp.dependencies.*)
-        # доступ к отсутствующему атрибуту тянет импорт
+        # modules imported during collection (config.py) hold the real function
+        # in their own name: patch those references too. Read __dict__, not
+        # getattr: on lazy modules (yt_dlp.dependencies.*) access to a missing
+        # attribute triggers an import
         for mod in list(sys.modules.values()):
             namespace = getattr(mod, "__dict__", None)
             if namespace is not None and namespace.get("load_dotenv") is real_load_dotenv:
@@ -502,11 +497,9 @@ def _no_dev_env():
         mp.undo()
 
 
-# ---------- meta cache isolation (12.11) ----------
-# handler code calls services.meta_cache at card/fact/bio/artwork sites;
-# unpatched tests used to open the REAL data/meta-cache.db and a hit from a
-# previous run silently changed control flow (head-start test flake). Every
-# test gets a no-op cache unless it opts in with @pytest.mark.real_meta_cache
+# ---------- meta cache isolation ----------
+# handler code calls services.meta_cache at card/fact/bio/artwork sites.
+# Every test gets a no-op cache unless it opts in with @pytest.mark.real_meta_cache
 # (the port tests exercise the real module against temp dirs).
 import pytest as _pytest
 

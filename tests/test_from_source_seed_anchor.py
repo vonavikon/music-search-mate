@@ -1,15 +1,15 @@
-"""Tests for the F1 The Movie incident fixes (prod 13-14.11) in
-FromSourcePipeline: the source-anchor out (П1 dead clarify memory) and the
-sonar soundtrack seeding of the YouTube query list.
+"""Tests for the source-anchor out and the sonar soundtrack seeding of the
+YouTube query list in FromSourcePipeline.
 
-The incident: the user hunted the F1 soundtrack by its scene. (1) Every
-from_source SearchOut carried the extract contract's empty {artist, track}
-— handler._remember_source_anchor (it reads out.reference["source"] or
-["name"]) remembered the movie NEVER, so each fragment answer («это рок
-трек, там бред пит пробует болид») re-searched source-less. (2) Discovery
-queries were only LLM#1's scene descriptions and the pool filled with
-trailers, while sonar knows the OFFICIAL soundtrack (Chris Stapleton "Bad
-As I Used To Be" is the first ytsearch hit by exact name).
+Failure shape: the user hunts the F1 The Movie soundtrack by its scene.
+(1) A from_source SearchOut carries the extract contract's empty {artist,
+track} reference, so handler._remember_source_anchor (it reads
+out.reference["source"] or ["name"]) never remembers the movie, and each
+fragment answer (a loose description of the scene in the user's own words)
+re-searches source-less. (2) Discovery queries are only LLM#1's scene
+descriptions and the pool fills with trailers, while sonar knows the
+OFFICIAL soundtrack (Chris Stapleton "Bad As I Used To Be" is the first
+ytsearch hit by exact name).
 
 Contract under test:
 
@@ -55,12 +55,12 @@ pytestmark = pytest.mark.usefixtures("no_ytdlp_network")
 # ════ helpers (the test_from_source_factstop.py patterns) ════
 
 _F1 = "F1 The Movie"
-# The incident fragment: names no source of its own (the anchor carries it).
+# A fragment answer that names no source of its own (the anchor carries it).
 _F1_FRAGMENT = "это рок трек, там бред пит пробует болид"
 
 # The real official soundtrack of the source (what the seed sonar names):
-# an exact "Artist - Song" is the first ytsearch hit — the probe (13.11)
-# verified p13Cn0mONP8, channel Chris Stapleton.
+# an exact "Artist - Song" is the first ytsearch hit (checked against
+# YouTube: video p13Cn0mONP8, channel Chris Stapleton).
 _F1_SONGS = [
     "Chris Stapleton - Bad As I Used To Be",
     "Eden - Iron Moments",
@@ -70,7 +70,7 @@ _SEED_SURE = {"songs": list(_F1_SONGS), "sure": True}
 
 
 def _extract_json(queries=None, source=None, lang="ru"):
-    """LLM#1 extract — a fake parsed dict (from_source flavor). source lands
+    """LLM#1 extract - a fake parsed dict (from_source flavor). source lands
     in extract["reference"]["source"] (one of the anchor carry points)."""
     extract = {
         "intro": "Ищем: трек из фильма.",
@@ -88,7 +88,7 @@ def _extract_json(queries=None, source=None, lang="ru"):
 
 
 def _rank_json():
-    """LLM#2 rank — a strong-pool shape (keeps the fact-stop gate off in the
+    """LLM#2 rank - a strong-pool shape (keeps the fact-stop gate off in the
     seed tests: the source is present there and the gate must not spend a
     verification call on a healthy pool)."""
     return {"ranked": [
@@ -154,15 +154,15 @@ async def _run(bothub_client, description, extract, entries, rank=None,
     return out, captured
 
 
-# ════ 1. the anchor reaches every final SearchOut (П1 fix) ════
+# ════ 1. the anchor reaches every final SearchOut ════
 
 @pytest.mark.asyncio
 async def test_anchor_lands_in_final_reference(bothub_client):
-    """The incident defect: extract's reference is {artist, track} with NO
-    source (the from_source extract contract) and the anchor rides
-    ctx.source_anchor -> the final SearchOut.reference["source"] IS the
-    movie, exactly what handler._remember_source_anchor reads (its own
-    condition on the reference must now fire)."""
+    """The defect shape: extract's reference is {artist, track} with NO source
+    (the from_source extract contract) and the anchor rides ctx.source_anchor
+    -> the final SearchOut.reference["source"] IS the movie, exactly what
+    handler._remember_source_anchor reads (its own condition on the
+    reference fires)."""
     assert not bothub_client.sonar_enabled      # the plain no-sonar flow
     out, captured = await _run(
         bothub_client, _F1_FRAGMENT, _extract_json(), _pool(),
@@ -181,8 +181,9 @@ async def test_anchor_lands_in_final_reference(bothub_client):
 @pytest.mark.asyncio
 async def test_own_source_not_overwritten(bothub_client):
     """The query names its own source and the chain (LLM#1 following the
-    УНАСЛЕДОВАННЫЙ ИСТОЧНИК rule, or the llm_search anchor inheritance)
-    already filled reference.source -> the ctx anchor must NOT clobber it."""
+    inherited-source rule of the prompt, or the llm_search anchor
+    inheritance) already filled reference.source -> the ctx anchor must NOT
+    clobber it."""
     out, _ = await _run(
         bothub_client, _F1_FRAGMENT, _extract_json(source="Такси 2"), _pool(),
         source_anchor=_F1)
@@ -193,8 +194,8 @@ async def test_own_source_not_overwritten(bothub_client):
 
 @pytest.mark.asyncio
 async def test_no_source_anywhere_reference_stays_sourceless(bothub_client):
-    """Nothing carries a source name (the pre-fix from_source reality): the
-    reference keeps the extract's exact shape — no phantom source key, so
+    """Nothing carries a source name (the from_source extract contract): the
+    reference keeps the extract's exact shape, no phantom source key, so
     handler._remember_source_anchor's condition never fires."""
     out, _ = await _run(bothub_client, _F1_FRAGMENT, _extract_json(), _pool())
 
@@ -206,7 +207,7 @@ async def test_no_source_anywhere_reference_stays_sourceless(bothub_client):
 async def test_provenance_string_scrubbed_when_anchor_known(bothub_client):
     """extract.reference["source"] == "sonar" is resolution PROVENANCE
     (ref_resolved's contract leaking into the extract), never a film title:
-    with a real anchor known it is REPLACED by the movie — "sonar" must not
+    with a real anchor known it is REPLACED by the movie - "sonar" must not
     poison the handler memory as a remembered film name."""
     out, _ = await _run(
         bothub_client, _F1_FRAGMENT, _extract_json(source="sonar"), _pool(),
@@ -219,7 +220,7 @@ async def test_provenance_string_scrubbed_when_anchor_known(bothub_client):
 @pytest.mark.asyncio
 async def test_provenance_string_alone_never_delivered(bothub_client):
     """The same leak with NOTHING else known: the provenance string is
-    scrubbed to empty rather than delivered — the handler condition stays
+    scrubbed to empty rather than delivered - the handler condition stays
     off exactly as if no source existed."""
     out, _ = await _run(
         bothub_client, _F1_FRAGMENT, _extract_json(source="sonar"), _pool())
@@ -231,11 +232,11 @@ async def test_provenance_string_alone_never_delivered(bothub_client):
 
 @pytest.mark.asyncio
 async def test_sure_songs_seed_the_query_list(bothub_client):
-    """The incident fix: sonar (web-grounded) returns sure + 3 official
-    soundtrack songs -> they LEAD the discovery queries in order, the
-    descriptive phrases follow, and the whole list respects the shared
-    _MAX_QUERIES cap (7 descriptives + 3 seeds -> 8: 5 descriptives
-    survive). The seed question names the source."""
+    """Sonar (web-grounded) returns sure + 3 official soundtrack songs -> they
+    LEAD the discovery queries in order, the descriptive phrases follow, and
+    the whole list respects the shared _MAX_QUERIES cap (7 descriptives
+    + 3 seeds -> 8: 5 descriptives survive). The seed question names the
+    source."""
     bothub_client._sonar_model = "sonar"
     descriptives = [
         "formula 1 movie crash scene soundtrack",
@@ -279,7 +280,7 @@ async def test_unsure_answer_leaves_queries_unchanged(bothub_client):
 @pytest.mark.asyncio
 async def test_seed_exception_never_breaks_search(bothub_client):
     """A raising seed call (timeout/outage shape) is swallowed: the queries
-    are unchanged and the pipeline still delivers — the seeding layer is
+    are unchanged and the pipeline still delivers - the seeding layer is
     strictly auxiliary (the _sonar_ground doctrine)."""
     bothub_client._sonar_model = "sonar"
     out, captured = await _run(
@@ -323,7 +324,7 @@ async def test_garbage_answer_skips_seeding(bothub_client):
 async def test_dirty_song_lines_cleaned_or_dropped(bothub_client):
     """Hostile payload: newlines/tabs/control characters inside song lines,
     empty/whitespace-only strings, non-string entries -> the seed is
-    CLEANED (one-line songs) or dropped — never garbage in the queries,
+    CLEANED (one-line songs) or dropped - never garbage in the queries,
     never a crash."""
     bothub_client._sonar_model = "sonar"
     dirty = {
@@ -353,7 +354,7 @@ async def test_dirty_song_lines_cleaned_or_dropped(bothub_client):
 async def test_ground_hit_keeps_concrete_first_and_skips_seed(bothub_client):
     """A SUCCESSFUL ground resolution is the strongest signal: its concrete
     phrase stays query #0 and the seed question is never asked (no extra
-    sonar call on the healthy path — the fact-stop guards the delivery at
+    sonar call on the healthy path - the fact-stop guards the delivery at
     the other end)."""
     bothub_client._sonar_model = "sonar"
     out, captured = await _run(
@@ -361,7 +362,7 @@ async def test_ground_hit_keeps_concrete_first_and_skips_seed(bothub_client):
         _extract_json(), _pool(),
         ground={"artist": "Chris Stapleton",
                 "track": "Bad As I Used To Be", "sure": True},
-        seed=_SEED_SURE,          # would seed — must never be asked
+        seed=_SEED_SURE,          # would seed - must never be asked
         source_anchor=_F1)
 
     assert "sonar-seed" not in captured["calls"]
@@ -388,15 +389,15 @@ async def test_ground_hit_keeps_concrete_first_and_skips_seed(bothub_client):
      ["s1", "s2", "s3"]),                          # capped at 3
 ])
 def test_seed_songs_tolerant_parse(ans, expected):
-    """(2026-11-14, F1 incident) hostile shapes never raise; only sure
-    answers with a real list seed, cleaned and capped."""
+    """Hostile shapes never raise; only sure answers with a real list seed,
+    cleaned and capped."""
     assert _seed_songs(ans) == expected
 
 
 @pytest.mark.asyncio
 async def test_seed_latched_once_per_search(bothub_client):
     """The ctx latch (the _factstop_result pattern): the first ask caches
-    the songs and every later call in the SAME search reuses them — at most
+    the songs and every later call in the SAME search reuses them - at most
     one sonar-seed wire call."""
     bothub_client._sonar_model = "sonar"
     calls = []
@@ -436,7 +437,7 @@ async def test_no_source_no_seed_call(bothub_client):
 
 def test_ensure_reference_source_reference_none_gets_fresh_dict():
     """A SearchOut with reference=None (a malformed tail shape) still earns
-    the anchor: a fresh {"source": s} — the handler reads ref.get("source").
+    the anchor: a fresh {"source": s} - the handler reads ref.get("source").
     No source known -> None stays None (never a phantom dict)."""
     from services.llm_search import SearchOut
 

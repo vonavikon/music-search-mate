@@ -1,11 +1,10 @@
-"""Artist-only scope (incident 14.11, fixed 2026-11-14): a bare artist query
-(«depeche mode» / «Depeche Mode» / «Кино») must REACH the search and return
-only songs of THAT artist; a «Не то» then gives another song by the same
-artist.
+"""Artist-only scope: a bare artist query («depeche mode» / «Depeche Mode» /
+«Кино», RU: "Kino") must REACH the search and return only songs of THAT
+artist; a «Не то» (RU: "Not it") then gives another song by the same artist.
 
 Contract under test:
-  - gate: a bare artist (lowercase AND capitalized) is no longer clarified
-    away by _pre_search_gate — it flows into LLM#1 and YouTube;
+  - gate: a bare artist (lowercase AND capitalized) is not clarified away by
+    _pre_search_gate, it flows into LLM#1 and YouTube;
   - scope detection: intent=this_track + target.artist set + target.track
     empty -> SearchOut.scope_artist carries the artist (.strip()'ed); a
     given track, or intent similar/mood (even with an artist in target),
@@ -16,24 +15,25 @@ Contract under test:
     when it holds >= 5 matches;
   - matching evidence: channel minus " - Topic", enriched canonical artist,
     or the artist name in the title as whole words (word boundary,
-    case-insensitive); (2026-11-27, O1) the title word counts only while
-    the title's «Artist - Track» credit (when there is one) IS the scope
-    artist: a namesake song by somebody else («Ayra Starr - Rush» under
-    «Rush») is NOT a match;
+    case-insensitive); the title word counts only while the title's
+    «Artist - Track» credit (when there is one) IS the scope artist: a
+    namesake song by somebody else («Ayra Starr - Rush» under «Rush») is
+    NOT a match;
   - rank note: the scope artist is rendered as the «Исполнитель-запрос:»
-    line of the ranker input, non-matches flagged [чужой?], and the
-    transport key never leaks into the Сигналы join;
-  - adversarial battery: «Кино» (RU), «The Prodigy» (stop-word "the"),
-    «U2» (digit in the name — the old deterministic gate could never see
-    it; the LLM target path must), «P!nk» (punctuation), «рок» (NOT an
-    artist: the mood path keeps the scope off);
-  - regression: a regular this_track with artist+track («nirvana smells
-    like teen spirit») never activates the scope.
+    (RU: "Requested artist") line of the ranker input, non-matches flagged
+    «[чужой?]» (RU: "someone else's?"), and the transport key never leaks
+    into the signals join;
+  - adversarial battery: «Кино» (RU), «The Prodigy» (stop-word "the"), «U2»
+    (digit in the name: the LLM target path must see it), «P!nk»
+    (punctuation), «рок» (RU: "rock", NOT an artist: the mood path keeps
+    the scope off);
+  - a regular this_track with artist+track («nirvana smells like teen
+    spirit») never activates the scope.
 
 Mocking follows tests/test_llm_search.py: chat_json patched on the
 bothub_client fixture (already-parsed dicts, dispatched by gen_name),
-search_metadata patched in services.llm_search, enrich's yt-dlp layer cut
-— no network.
+search_metadata patched in services.llm_search, enrich's yt-dlp layer cut,
+no network.
 """
 import logging
 
@@ -53,7 +53,7 @@ pytestmark = pytest.mark.usefixtures("no_ytdlp_network")
 
 def _extract_json(intent="this_track", target=None, queries=None, signals=None,
                   reference=None):
-    """LLM#1 extract — a fake parsed dict. The artist-only flavor defaults
+    """LLM#1 extract: a fake parsed dict. The artist-only flavor defaults
     to a bare-artist target (artist set, track None): the SYSTEM_EXTRACT
     contract for a bare artist query."""
     return {
@@ -69,8 +69,8 @@ def _extract_json(intent="this_track", target=None, queries=None, signals=None,
 
 
 def _rank_json(ranked, best_index=0):
-    """LLM#2 rank — a fake parsed dict over explicit (video_id, score)
-    pairs; the LLM's best may be a non-match (the incident's cover win)."""
+    """LLM#2 rank: a fake parsed dict over explicit (video_id, score) pairs;
+    the LLM's best may be a non-match (a cover ranked first)."""
     return {
         "ranked": [{"video_id": vid, "score": score, "rationale": "."}
                    for vid, score in ranked],
@@ -97,7 +97,7 @@ _DM_POOL = [
     _entry("dm5", "Depeche Mode - Walking in My Shoes", "Mute Records", 280, 6 * 10 ** 5),
     # a live cut of the SAME artist: a match (noise, but his song)
     _entry("dm_live", "Depeche Mode - Enjoy the Silence (Live)", "Depeche Mode - Topic", 300, 5 * 10 ** 5),
-    # covers by OTHER artists: the incident's pollution
+    # covers by OTHER artists
     _entry("cov1", "Enjoy the Silence (Cover)", "Cover Nation", 240, 4 * 10 ** 5),
     _entry("cov2", "Personal Jesus Tribute", "Tribute Channel", 250, 3 * 10 ** 5),
 ]
@@ -126,11 +126,11 @@ async def _run_scope_search(bothub_client, description, extract, pool,
                                            excluded_artists=excluded_artists)
 
 
-# ════ 1. the gate no longer refuses a bare artist ════
+# ════ 1. the gate lets a bare artist through ════
 
 @pytest.mark.asyncio
 async def test_bare_artist_lowercase_reaches_search(bothub_client):
-    """«depeche mode» (lowercase) — the search runs, results come back."""
+    """«depeche mode» (lowercase): the search runs, results come back."""
     out = await _run_scope_search(
         bothub_client, "depeche mode", _extract_json(), _DM_POOL,
         rank=_rank_json([("dm1", 0.9), ("dm2", 0.8)], best_index=0))
@@ -141,9 +141,8 @@ async def test_bare_artist_lowercase_reaches_search(bothub_client):
 
 @pytest.mark.asyncio
 async def test_bare_artist_capitalized_reaches_search(bothub_client):
-    """«Depeche Mode» (capitalized) — formerly the deterministic
-    _pre_search_gate refused to search and asked for a track; now the same
-    input as the lowercase variant flows into LLM#1 and YouTube."""
+    """«Depeche Mode» (capitalized): the same input as the lowercase variant,
+    it flows into LLM#1 and YouTube."""
     out = await _run_scope_search(
         bothub_client, "Depeche Mode", _extract_json(), _DM_POOL,
         rank=_rank_json([("dm1", 0.9), ("dm2", 0.8)], best_index=0))
@@ -153,8 +152,8 @@ async def test_bare_artist_capitalized_reaches_search(bothub_client):
 
 
 def test_pre_search_gate_passes_bare_artists():
-    """Unit: the gate itself lets bare artists through — both cases,
-    lowercase and capitalized (the 14.11 inconsistency is gone)."""
+    """Unit: the gate itself lets bare artists through, both cases, lowercase
+    and capitalized."""
     from services.llm_search import _pre_search_gate
     for d in ("depeche mode", "Depeche Mode", "Кино", "AC/DC", "U2", "P!nk"):
         need, _ = _pre_search_gate(d)
@@ -175,7 +174,7 @@ async def test_scope_active_for_artist_only_target(bothub_client):
 
 @pytest.mark.asyncio
 async def test_scope_inactive_when_track_given(bothub_client):
-    """A concrete target (artist+track) is a normal this_track search — no
+    """A concrete target (artist+track) is a normal this_track search: no
     scope, even though the artist is named."""
     out = await _run_scope_search(
         bothub_client, "nirvana smells like teen spirit",
@@ -190,7 +189,7 @@ async def test_scope_inactive_when_track_given(bothub_client):
 
 @pytest.mark.asyncio
 async def test_scope_inactive_for_similar_with_artist(bothub_client):
-    """similar + an (erroneous) target.artist fill — the scope keys on
+    """similar + an (erroneous) target.artist fill: the scope keys on
     intent=this_track only; similar never scopes."""
     out = await _run_scope_search(
         bothub_client, "похожее на Depeche Mode",
@@ -226,7 +225,7 @@ async def test_scope_detection_shapes(bothub_client, target, expected):
 
 @pytest.mark.asyncio
 async def test_scope_inactive_for_mood_with_artist(bothub_client):
-    """mood + an (erroneous) target.artist fill — the scope stays off; the
+    """mood + an (erroneous) target.artist fill: the scope stays off; the
     mood pipeline runs normally."""
     out = await _run_scope_search(
         bothub_client, "рок",
@@ -264,11 +263,11 @@ def test_scope_detection_unit_from_target_shape():
 @pytest.mark.asyncio
 async def test_pool_with_5plus_matches_drops_covers(bothub_client, caplog):
     """8-candidate pool (6 artist matches incl. a live cut + 2 foreign
-    covers), the LLM ranks a cover FIRST (the incident): >= 5 matches ->
-    the covers are DROPPED outright, best moves to the top match."""
+    covers), the LLM ranks a cover FIRST: >= 5 matches -> the covers are
+    DROPPED outright, best moves to the top match."""
     caplog.set_level(logging.INFO, logger="bot.llm_search")
     rank = _rank_json([
-        ("cov1", 0.95),  # the LLM's (wrong) best — a cover by another band
+        ("cov1", 0.95),  # the LLM's (wrong) best: a cover by another band
         ("dm1", 0.90),
         ("cov2", 0.85),
         ("dm2", 0.80),
@@ -291,7 +290,7 @@ async def test_pool_with_5plus_matches_drops_covers(bothub_client, caplog):
 @pytest.mark.asyncio
 async def test_pool_with_2_matches_demotes_covers_below(bothub_client):
     """Only 2 matches in the pool: the covers SURVIVE (a thin pool keeps
-    its fillers visible) but sit below EVERY match — the cover the LLM
+    its fillers visible) but sit below EVERY match: the cover the LLM
     scored 0.95 is clamped under the weakest match (0.80) with the 0.05
     gap, i.e. 0.75, and best moves to the top match."""
     pool = _DM_POOL[:2] + _DM_POOL[6:8]  # dm1, dm2 + cov1, cov2
@@ -356,11 +355,11 @@ def test_scope_match_fan_channel_needs_title_words():
 
 
 def test_scope_match_title_word_needs_the_credit_to_agree():
-    """(2026-11-27, O1) A dashed title names its performer. When the credit
-    is not the scope artist, the scope artist's word in the title is the
-    name of SOMEBODY ELSE'S song: not a match, whatever the third evidence
-    says. The namesake song then gets [чужой?] and the pool guarantee sinks
-    it (the end-to-end cases live in tests/test_ambiguous_word.py)."""
+    """A dashed title names its performer. When the credit is not the scope
+    artist, the scope artist's word in the title is the name of SOMEBODY
+    ELSE'S song: not a match, whatever the third evidence says. The namesake
+    song then gets «[чужой?]» (RU: "someone else's?") and the pool guarantee
+    sinks it (the end-to-end cases live in tests/test_ambiguous_word.py)."""
     namesake = {"video_id": "v1", "title": "Ayra Starr - Rush (Official Video)",
                 "channel": "Ayra Starr"}
     assert not _scope_match(namesake, "Rush")
@@ -375,25 +374,25 @@ def test_scope_match_title_word_needs_the_credit_to_agree():
                          "channel": "Fan Uploads"}, "Depeche Mode")
     assert _scope_match({"video_id": "v4", "title": "Simon & Garfunkel - The Boxer",
                          "channel": "Fan Uploads"}, "Simon & Garfunkel")
-    # an upload label before the dash is no credit: the old rule stands
+    # an upload label before the dash is no credit: the title word rule applies
     assert _scope_match({"video_id": "v5", "title": "Live - Depeche Mode Hits",
                          "channel": "Fan Uploads"}, "Depeche Mode")
-    # (2026-11-27, third review round) a bare title carries no credit: on a
-    # platform channel the channel alone decides («Rush» on «AyraStarrVEVO»
-    # is Ayra Starr's song, on «Rush - Topic» it is Rush's); on an ordinary
-    # channel the word rule stands
+    # a bare title carries no credit: on a platform channel the channel
+    # alone decides («Rush» on «AyraStarrVEVO» is Ayra Starr's song, on
+    # «Rush - Topic» it is Rush's); on an ordinary channel the word rule
+    # applies
     assert not _scope_match({"video_id": "v6", "title": "Rush", "channel": "AyraStarrVEVO"}, "Rush")
     assert _scope_match({"video_id": "v7", "title": "Rush", "channel": "Rush - Topic"}, "Rush")
     assert _scope_match({"video_id": "v8", "title": "Rush", "channel": "Fan Uploads"}, "Rush")
     # the credit must name the scope WHOLE: a longer name that merely
-    # contains the word is another artist (two live «valentino» runs)
+    # contains the word is another artist
     assert not _scope_match({"video_id": "v9", "title": "Valentino Khan - Deep Down Low",
                              "channel": "OWSLA"}, "Valentino")
 
 
 def test_scope_match_word_boundary_not_substring():
-    """The artist name must appear as whole words — never a glued substring
-    («Кино» vs «киношный», «U2» vs «v2rocket»)."""
+    """The artist name must appear as whole words, never as a glued substring
+    («Кино» vs «киношный», RU: "Kino" vs "film-ish"; «U2» vs «v2rocket»)."""
     kino = {"video_id": "v1", "title": "киношный вайб", "channel": "Some Guy"}
     assert not _scope_match(kino, "Кино")
     u2 = {"video_id": "v2", "title": "v2rocket song", "channel": "Some Guy"}
@@ -406,9 +405,10 @@ def test_scope_match_word_boundary_not_substring():
 
 @pytest.mark.asyncio
 async def test_rank_note_and_alien_marker_in_rank_input(bothub_client):
-    """The ranker SEES the scope: the «Исполнитель-запрос:» line (next to
-    «Источник:»), [чужой?] on every non-match, and the transport key never
-    leaks into the Сигналы join."""
+    """The ranker SEES the scope: the «Исполнитель-запрос:» (RU: "Requested
+    artist") line (next to «Источник:», RU: "Source"), «[чужой?]» (RU:
+    "someone else's?") on every non-match, and the transport key never leaks
+    into the signals join."""
     captured = {}
     pool = _DM_POOL[:1] + _DM_POOL[6:8]  # dm1 + cov1, cov2
     await _run_scope_search(bothub_client, "depeche mode", _extract_json(),
@@ -428,8 +428,8 @@ async def test_rank_note_and_alien_marker_in_rank_input(bothub_client):
 
 
 def test_format_for_rank_no_scope_line_without_scope():
-    """Without signals['scope_artist'] the ranker message keeps its exact
-    pre-14.11 shape (no note, no markers)."""
+    """Without signals['scope_artist'] the ranker message carries no note and
+    no markers."""
     out = _format_for_rank("песня из рекламы", {"genre": "rock"}, [
         {"video_id": "v1", "title": "Song", "channel": "Band",
          "duration": 200, "views": 10}])
@@ -441,8 +441,8 @@ def test_format_for_rank_no_scope_line_without_scope():
 
 @pytest.mark.asyncio
 async def test_russian_artist_kino_full_run(bothub_client):
-    """«Кино» (RU, capitalized — formerly gated into clarify) searches and
-    scopes; the RU pool matches by channel/title."""
+    """«Кино» (RU: "Kino", capitalized) searches and scopes; the RU pool
+    matches by channel/title."""
     pool = [
         _entry("k1", "Кино - Группа крови", "Кино - Topic", 280, 10 ** 6),
         _entry("k2", "Кино - Звезда по имени Солнце", "Кино - Topic", 300, 9 * 10 ** 5),
@@ -474,8 +474,7 @@ def test_the_prodigy_stopword_the():
 
 @pytest.mark.asyncio
 async def test_u2_digit_in_name_via_target(bothub_client):
-    """«U2» — a digit in the name the OLD deterministic gate could never
-    catch (digits were track markers); the LLM target path must: scope
+    """«U2»: a digit in the name; the scope comes from the LLM target path:
     detected from target, pool matched, scope reported."""
     pool = [
         _entry("u1", "U2 - Beautiful Day", "U2 - Topic", 280, 10 ** 6),
@@ -493,7 +492,7 @@ async def test_u2_digit_in_name_via_target(bothub_client):
 
 
 def test_pink_punctuation_via_target_detect():
-    """«P!nk» — punctuation in the name; _ref_key normalizes both sides to
+    """«P!nk»: punctuation in the name; _ref_key normalizes both sides to
     «p nk», so the channel and the title word-run both match."""
     assert _scope_match({"video_id": "v1", "title": "So What",
                          "channel": "P!nk - Topic"}, "P!nk")
@@ -501,15 +500,15 @@ def test_pink_punctuation_via_target_detect():
                          "channel": "Fan Channel"}, "P!nk")
 
 
-# ════ 9. the target artist survives its own exclusion list (web port) ════
+# ════ 9. the target artist survives its own exclusion list ════
 
 @pytest.mark.asyncio
 async def test_scope_never_bans_target_artist_via_exclusions(bothub_client, caplog):
-    """(2026-11-14, web port) The web frontend passes the rejected cards'
-    artists back verbatim as excluded_artist — in artist-only mode every
-    card's artist IS the target band. The core strips the scope key from
-    excluded_artists before the pool filter: the band survives its own
-    «Не то» chain while a foreign rejected channel stays banned."""
+    """The web frontend passes the rejected cards' artists back verbatim as
+    excluded_artists; in artist-only mode every card's artist IS the target
+    band. The core strips the scope key from excluded_artists before the
+    pool filter: the band survives its own «Не то» (RU: "Not it") chain
+    while a foreign rejected channel stays banned."""
     with caplog.at_level(logging.INFO, logger="bot.llm_search"):
         out = await _run_scope_search(
             bothub_client, "depeche mode", _extract_json(), _DM_POOL,

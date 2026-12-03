@@ -1,6 +1,6 @@
 """Integration tests for MediaService with the subprocess mocked out.
 
-create_subprocess_exec is patched — these verify command construction,
+create_subprocess_exec is patched - these verify command construction,
 exit-code handling, timeouts and stdout parsing.
 """
 import asyncio
@@ -108,7 +108,7 @@ async def test_download_audio_success(media, tmp_path, monkeypatch):
     proc.returncode = 0
     proc.communicate.return_value = (b"", b"")
 
-    # yt-dlp creates the file named by the id from the URL — the exact path is unknown, so it is found by an iterdir scan
+    # yt-dlp creates the file named by the id from the URL - the exact path is unknown, so it is found by an iterdir scan
     with patch("pathlib.Path.iterdir", return_value=[fake_m4a, fake_info]):
         with patch("asyncio.create_subprocess_exec", return_value=proc) as mock_exec:
             m4a_path, thumb_path, info = await media.download_audio(url)
@@ -243,10 +243,10 @@ def test_cleanup_temp_recursive(monkeypatch, tmp_path):
     assert n >= 2
 
 
-# ════ F6: video quality selection ════
+# ════ video quality selection ════
 
 def test_video_format_per_quality():
-    """The -f selector is built per quality; 'best' keeps today's cascade."""
+    """The -f selector is built per quality; 'best' keeps the legacy cascade."""
     from services.media import video_format
     assert video_format("240") == (
         "bv*[height<=240][ext=mp4]+ba[ext=m4a]"

@@ -1,20 +1,20 @@
-"""Langfuse tracing of the search pipeline (v1.10).
+"""Langfuse tracing of the search pipeline.
 
 One search = one trace: trace_id = correlation_id (uuid4.hex), also written to
-SQLite and structured logs — the "log <-> DB <-> trace" link.
+SQLite and structured logs - the "log <-> DB <-> trace" link.
 
-Hierarchy (langfuse skill, references/instrumentation.md):
+Hierarchy:
   root span "search"
     ├─ generation "llm-extract"   (model, usage, input=query, output=JSON extract)
-    ├─ retriever "reference-resolve"  (similar-fix: Last.fm/yt-dlp reference resolve)
+    ├─ retriever "reference-resolve"  (Last.fm/yt-dlp reference resolve)
     ├─ span "youtube-search"      (queries -> raw count)
     ├─ span "filter-enrich"       (raw -> filtered/enriched)
     ├─ generation "llm-rank"      (model, usage, input=candidates, output=JSON rank)
     └─ span "decide"              (auto/preview, match_score)
 "Hit / miss" feedback -> score "user_feedback" on the trace (hit=1/miss=0).
 
-Off without keys — the LASTFM_API_KEY pattern: empty env = feature silently off.
-The SDK import is lazy, after load_dotenv (skill: import after env).
+Off without keys - the LASTFM_API_KEY pattern: empty env = feature silently off.
+The SDK import is lazy, after load_dotenv.
 Tracing must not break search: all calls are wrapped, exceptions swallowed with
 a warning.
 PII: description goes through redact_for_log (email/phone).
@@ -46,7 +46,7 @@ def init(public_key: str = "", secret_key: str = "", host: str = "",
         return False
     try:
         from langfuse import Langfuse  # lazy: after load_dotenv
-    except Exception as e:  # SDK missing/broken — the bot runs without tracing
+    except Exception as e:  # SDK missing/broken - the bot runs without tracing
         _log.warning("langfuse SDK unavailable (%s) — tracing off", e)
         return False
     try:
@@ -60,7 +60,7 @@ def init(public_key: str = "", secret_key: str = "", host: str = "",
 
 
 def shutdown() -> None:
-    """Flush on bot shutdown: without it the tail of traces never arrives (skill: common mistake)."""
+    """Flush on bot shutdown: without it the tail of traces never arrives."""
     global _client, _enabled
     if _client is not None:
         try:
@@ -71,8 +71,8 @@ def shutdown() -> None:
 
 
 def score_feedback(trace_id: str | None, hit: bool, rank: int, title: str) -> None:
-    """The "hit/miss" button -> a score on the trace. Old correlation_ids (= str(user_id),
-    pre-v1.10) are rejected by length: no trace with such an id exists."""
+    """The "hit/miss" button -> a score on the trace. Old correlation_ids (= str(user_id))
+    are rejected by length: no trace with such an id exists."""
     if not (_enabled and _client and trace_id and len(trace_id) == 32):
         return
     try:
@@ -114,7 +114,7 @@ class _Obs:
             if usage_details:
                 kw["usage_details"] = usage_details
             if level:
-                # "ERROR" marks the failed stage — the "problems only" filter in the UI
+                # "ERROR" marks the failed stage - the "problems only" filter in the UI
                 kw["level"] = level
             self._o.update(**kw)
             self._o.end()

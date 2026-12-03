@@ -1,7 +1,7 @@
 """Rule-based match score of a candidate against the request.
 
 Replaces uncalibrated LLM confidence with a numeric score built from
-features. Goals (cross-checked against gpt-5.2): calibrated auto-download,
+features. Goals: calibrated auto-download,
 explainability (score = weighted feature sum with a reason log), and
 protection against metadata substitution. Deterministic: it does not depend
 on the LLM being obedient. Soft constraints (prompts) cover typical cases;
@@ -17,7 +17,7 @@ strong artist+title match for this_track):
   noise        -0.20     remix/cover/live/tribute (is_noise from the filter)
   ref-disq     score=0   candidate channel == the reference artist (similar):
                          the deterministic double-check of the rank-tail
-                         reference ban — a banned candidate must neither
+                         reference ban - a banned candidate must neither
                          auto-download nor pose as a near-equal runner-up
                          in the ambiguity gap check, no matter how the LLM
                          scored it
@@ -25,7 +25,7 @@ strong artist+title match for this_track):
 For similar/from_source (target is None) there is no comparison object:
 base = LLM rank score * 0.7 (relevance is the LLM's call, discounted for
 overconfidence) plus the same quality features. There is deliberately NO
-genre term: sharing signals.genre with the reference earns nothing — only
+genre term: sharing signals.genre with the reference earns nothing - only
 the empirical getSimilar-neighbor boost in the rank tail moves similar
 scores. Thresholds: >= AUTO_SIMILAR triggers auto-download, otherwise a
 top-3 preview. The initial thresholds are meant to be retuned from
@@ -35,12 +35,12 @@ import re
 from dataclasses import dataclass, field
 
 
-# Auto-download thresholds per intent (cross-checked against gpt-5.2): this_track
+# Auto-download thresholds per intent: this_track
 # is softer (exact comparison target + artist+title+fidelity bonus), similar is
 # stricter (relevance is the LLM's call, discounted for overconfidence).
 # from_source is always preview (1/8 hit rate, uncalibrated).
 AUTO_THIS_TRACK = 0.65
-# Preview cards with covers made visual picking the main UX for similar —
+# Preview cards with covers made visual picking the main UX for similar -
 # auto-download remains only for very confident matches.
 AUTO_SIMILAR = 0.85
 AMBIGUITY_GAP = 0.08   # top1-top2 match_score gap below this = ambiguous
@@ -50,14 +50,14 @@ def should_auto_download(intent: str, match_score: float, want_variant: str = ""
                          title: str = "", channel: str = "") -> bool:
     """Auto-download decision from the rule-based match_score and intent.
     from_source is always preview. this_track/similar auto-download on a strong
-    match above the intent threshold. Single decision point — the handler calls
+    match above the intent threshold. Single decision point - the handler calls
     this, never the threshold directly.
 
-    (2026-11-16) want_variant: the user explicitly asked for a variant upload
-    ("slowed", "sped up", ... — the VARIANT_WORDS vocabulary). When set and the
+    want_variant: the user explicitly asked for a variant upload
+    ("slowed", "sped up", ... - the VARIANT_WORDS vocabulary). When set and the
     best candidate is NOT a variant upload (is_variant_upload -> None), the
     answer is False regardless of the score: the ORIGINAL must not download
-    silently — the user picks the wanted variant from the top-3 preview.
+    silently - the user picks the wanted variant from the top-3 preview.
     title/channel describe that best candidate. Detection is the
     services.llm_search contract (VARIANT_WORDS + is_variant_upload): if the
     helper is unavailable (a partial deploy) or raises, _variant_upload returns
@@ -74,7 +74,7 @@ def should_auto_download(intent: str, match_score: float, want_variant: str = ""
 
 
 def _variant_upload(title: str, channel: str) -> bool | None:
-    """(2026-11-16) Variant-upload detection delegated to
+    """Variant-upload detection delegated to
     services.llm_search.is_variant_upload(title, channel): True for a variant
     upload, False for the original, None when detection is UNAVAILABLE (the
     helper is missing after a partial deploy, or it raised). Callers treat None
@@ -93,11 +93,11 @@ def _variant_upload(title: str, channel: str) -> bool | None:
 
 
 def is_ambiguous(candidates: list, best_index: int, confidence: str) -> bool:
-    """Ambiguous query ("Yesterday", "Hallelujah" — many versions).
+    """Ambiguous query ("Yesterday", "Hallelujah" - many versions).
 
     Even when the best candidate's match_score is high, if the runner-up is nearly
     equal (gap < AMBIGUITY_GAP) or the model itself is unsure (confidence low),
-    don't download one version — show top-3 for the user to pick. Catches the case
+    don't download one version - show top-3 for the user to pick. Catches the case
     where several versions of the same title are equally likely and a guess would
     serve the wrong one.
 
@@ -130,9 +130,8 @@ class Scored:
 
 
 def _norm(s: str) -> str:
-    """Normalization for comparison: casefold, ё=е, punctuation->space, &->and, collapse spaces.
-    &: replace BEFORE stripping punctuation — after the sub nothing remains of '&'
-    (review caught the replacement was dead code: "Simon & Garfunkel" != "Simon and…")."""
+    """Normalization for comparison: casefold, "ё"="е", punctuation->space, &->and, collapse spaces.
+    &: replace BEFORE stripping punctuation: after the sub nothing remains of '&'."""
     s = (s or "").casefold().strip()
     s = s.replace("ё", "е").replace("&", " and ")
     s = re.sub(r"[^\w\s]", " ", s)
@@ -140,7 +139,7 @@ def _norm(s: str) -> str:
 
 
 # Metadata tails in candidate titles that hurt comparison. Local copy of the
-# cleanup (like metadata._clean_raw_title) — keeps the module self-contained,
+# cleanup (like metadata._clean_raw_title) - keeps the module self-contained,
 # with no dependency on config.
 _NOISE_TAIL = re.compile(
     r"\s*[\(\[\|]\s*(?:official\s*(?:video|audio|music\s*video|lyric\s*video)|"
@@ -243,7 +242,7 @@ def _channel_is_reference(channel: str, ref_key: str) -> bool:
     """True when the candidate's channel (minus the '- Topic' YouTube Music
     suffix) normalizes exactly to the reference artist key. Local mirror of
     llm_search._channel_key + _ref_key semantics (_norm is the same
-    normalization) — kept here to avoid the circular import."""
+    normalization) - kept here to avoid the circular import."""
     ch = re.sub(r"\s*[-–—]\s*topic\s*$", "", channel or "", flags=re.I)
     return bool(ref_key) and _norm(ch) == ref_key
 
@@ -253,8 +252,8 @@ def score_candidate(c, target: dict, intent: str, llm_score: float,
     """Score a candidate. target={artist,track} for this_track, else {}.
     c is a Candidate object (title/channel/duration/views/is_noise). llm_score is the LLM#2 rank-score.
     ref_key (optional, similar rank mode): _ref_key-normalized reference
-    artist. A candidate whose channel IS that artist is disqualified —
-    match_score 0.0 — the deterministic double-check of the rank-tail
+    artist. A candidate whose channel IS that artist is disqualified -
+    match_score 0.0 - the deterministic double-check of the rank-tail
     reference ban (auto-download and the ambiguity gap read match_score,
     so a banned-but-LLM-loved reference must not win there either)."""
     reasons = []
@@ -298,7 +297,7 @@ def score_candidate(c, target: dict, intent: str, llm_score: float,
         if fid_v:
             base += fid_v
             reasons.append(fid_r)
-        # both+fid bonus (cross-checked against gpt-5.2): for this_track, matching
+        # both+fid bonus: for this_track, matching
         # artist AND title AND typical duration is a strong invariant of the exact
         # track. Small (+0.10), doesn't inflate the individual weights: doesn't
         # lift partial/feat/mashup/noise versions.

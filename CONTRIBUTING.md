@@ -20,7 +20,7 @@ CI runs the same command on every push and pull request; keep it green.
 ## Useful contributions
 
 - Bug reports with the exact query text (or link) you sent and what you expected instead.
-- "Wrong track" cases: your description, what the bot returned, and the track you meant — these feed the ranker calibration.
+- "Wrong track" cases: your description, what the bot returned, and the track you meant; these feed the ranker calibration.
 - Fixes with a test that reproduces the bug first.
 
 ## Discuss first

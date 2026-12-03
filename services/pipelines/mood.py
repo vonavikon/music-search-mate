@@ -1,18 +1,17 @@
-"""Mood pipeline: the intent-specific tail for intent="mood"
-(Stage 2b of the pipeline refactor).
+"""Mood pipeline: the intent-specific tail for intent="mood".
 
 Product case: requests like «музыка для бега» (RU: "music for running") or
 «грустная музыка для человека которого никто не понимает» (RU: "sad music
 for a person nobody understands") have NO reference. Under intent=similar
-the reference machinery no-ops and the candidate pool was pure LLM guesses —
-the main source of similar misses. Stage 2b gives them an empirical source:
+the reference machinery no-ops and the candidate pool was pure LLM guesses -
+the main source of similar misses. The pipeline gives them an empirical source:
 real track pools from Last.fm tag.gettoptracks over the LLM#1 mood_tags.
 
 Orchestration:
   - up to 2 tags (deduped, lowercased; when LLM#1 returns more than 2, a
-    curated priority list decides which ones — junk tags lose to real
+    curated priority list decides which ones - junk tags lose to real
     Last.fm community tags) -> tag_top_tracks(tag, limit=6);
-  - pool resilience (audit m1): a tag that cannot be a Last.fm tag at all
+  - pool resilience: a tag that cannot be a Last.fm tag at all
     (Cyrillic junk like «бег», RU for "running") drops BEFORE any fetch; a
     tag whose pool
     comes back empty walks a small synonym chain (max 3 fetches per tag)
@@ -22,30 +21,30 @@ Orchestration:
   - the two pools interleave (alternating) so one tag cannot monopolize
     discovery; the combined empirical queries cap at 6; entries that are
     the same song under different spellings/orderings collapse by title
-    key (live F3: the same seed echoed from two tag pools);
-  - EQUAL QUEUES (B2, live 2026-11-05: «бег» and «музыка для бега» built
+    key (the same seed echoed from two tag pools);
+  - EQUAL QUEUES («бег» and «музыка для бега» built
     byte-identical pools and the ranker re-delivered the same winner): the
-    LLM#1 guess queries and the empirical pool tracks INTERLEAVE — llm
-    guess, pool track, llm guess, ... — instead of pools-first, so both
+    LLM#1 guess queries and the empirical pool tracks INTERLEAVE - llm
+    guess, pool track, llm guess, ... - instead of pools-first, so both
     sources feed the ranker as equals (the Amazon-RecSys selector pattern:
     the LLM wins as a SELECTOR over pooled candidates, not as the pool
     generator); the whole list trims to _MAX_QUERIES;
-  - MEMORY OF DELIVERED (B2): after filtering, candidates whose cleaned
+  - MEMORY OF DELIVERED: after filtering, candidates whose cleaned
     title matches one of the user's recently delivered best_titles
     (store.get_recent_best_titles, lookback 20) drop, and so do candidates
     of recently delivered ARTISTS (the _diversity.artist_key of both
-    sides) — a synonymous repeat with a byte-identical pool cannot
+    sides) - a synonymous repeat with a byte-identical pool cannot
     re-deliver the same winner or its artist («Hilary Duff дважды», RU:
     "Hilary Duff twice").
     Honest fallback: when a cut would drop EVERY candidate, the pre-cut
     pool delivers anyway (the surprise pattern). user_id None skips it;
-  - POP-POLLUTION GUARD (B2, candidate-side prior): the Last.fm charts for
+  - POP-POLLUTION GUARD (candidate-side prior): the Last.fm charts for
     workout/running-family tags are pop-polluted (Hilary Duff topped
     «музыка для бега»), while the old pipeline's raw LLM guesses (Daft
     Punk, Mick Gordon) were the better live answers. A POOL-source
     candidate tie-breaks BELOW an LLM-source candidate of the same
     order-of-magnitude views band (a -0.05-shaped penalty on the pre-rank
-    pick order — the only order mood owns; LLM#2 scores stay untouched in
+    pick order - the only order mood owns; LLM#2 scores stay untouched in
     the shared rank tail). search_metadata returns one flat merged list
     with no per-query grouping, so pool provenance is classified on the
     candidate side by record identity with the pool queries;
@@ -54,15 +53,15 @@ Orchestration:
     nothing in this pipeline promotes a pool seed past the rank;
   - a DETERMINISTIC diversity guard runs before ranking (code, not prompt):
     3+ copies of the same RECORD in the top-6 (the same song under any
-    title ordering/channel/re-upload — live F3) keep only the best 1, and
+    title ordering/channel/re-upload) keep only the best 1, and
     3+ of the top-6 filtered candidates from the same canonical ARTIST
     (parsed from the "Artist - Track" title, channel minus " - Topic" as
     the fallback) keep only the best 2 - the «не три трека одного
     исполнителя» rule (RU: "no three tracks by one artist"), enforced
     even when the LLM ignores the prompt line;
     keyed by artist, not channel, so one artist cannot fill the slots under
-    two upload channels (prod m1: 4/5 slots, one artist);
-  - MIX DEMOTE (q275, live 2026-11-06: the best pick for a running query
+    two upload channels (4/5 slots, one artist);
+  - MIX DEMOTE (the best pick for a running query
     was a multi-DJ compilation mix; the «То» (hit button) press went to
     the real track next - the problem was never the genre, it was MIXES
     posing as tracks): AFTER
@@ -72,7 +71,7 @@ Orchestration:
     the list re-sorts score-descending (stable), best_index re-pointed by
     video_id (the same-record collapse reindex pattern in
     services/llm_search.py). One marker is enough; demoting EVERY candidate
-    keeps the list (a uniform -0.30 is order-neutral — the pool never
+    keeps the list (a uniform -0.30 is order-neutral - the pool never
     empties here); no mixes -> byte-identical passthrough.
 
 Downstream stages are the shared legacy helpers (_search_youtube,
@@ -91,7 +90,7 @@ import time
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    # только для аннотации возврата: на уровне модуля был бы цикл импорта
+    # only for the return annotation: at module level it would be an import cycle
     from services.llm_search import SearchOut
 
 from services import store as _default_store  # module-level functions: no instance to inject
@@ -126,7 +125,7 @@ _MAX_EMPIRICAL = 6
 # slots, curated Last.fm community tags win: priority below (higher = more
 # central to the mood cases the bot serves), stable-sorted so unknown tags
 # keep the LLM's own order and still fill the slots when nothing curated is
-# available. Unknown tags are not banned — they just lose the race for the
+# available. Unknown tags are not banned - they just lose the race for the
 # first two slots.
 _TAG_PRIORITY = {
     # movement/energy: the classic «музыка для бега»-family queries
@@ -149,12 +148,12 @@ _TAG_PRIORITY = {
 # The diversity guard itself lives in services.pipelines._diversity (the
 # shared helper, also called by the similar pipeline): 3+ same-ARTIST
 # candidates among the top-6 trigger it; each crowded artist keeps only
-# the best 2 (the filter's raw ordering — the list is already sorted
+# the best 2 (the filter's raw ordering - the list is already sorted
 # non-noise/views first).
 
-# Synonym fallback chains (audit m1): tag.gettoptracks INTERMITTENTLY returns
-# [] for a good tag — rate limit, an empty chart for a tag variant, a network
-# blip — and an empty pool used to silently no-op discovery, leaving pure LLM
+# Synonym fallback chains: tag.gettoptracks INTERMITTENTLY returns
+# [] for a good tag - rate limit, an empty chart for a tag variant, a network
+# blip - and an empty pool used to silently no-op discovery, leaving pure LLM
 # guesses (Hilary Duff topping «музыка для бега»). Each chain leads with its
 # own key and walks toward broader tags that carry the same energy; the first
 # non-empty pool wins. At most _MAX_TAG_FETCHES fetches per tag, sequential.
@@ -205,11 +204,11 @@ _TAG_SYNONYMS = {
 }
 
 # One tag costs at most this many Last.fm fetches: the primary plus up to two
-# synonym fallbacks, sequential — each call is ~100-500ms, so the worst case
+# synonym fallbacks, sequential - each call is ~100-500ms, so the worst case
 # stays in the same ballpark as the old fixed two-fetch budget per search.
 _MAX_TAG_FETCHES = 3
 
-# Junk guard (audit m1): the LLM sometimes emits RU tags that map to no
+# Junk guard: the LLM sometimes emits RU tags that map to no
 # Last.fm tag page. A plausible tag is ASCII lowercase word(s) with the usual
 # separators ("r&b", "drum and bass", "post-rock", "80s"); a tag containing
 # Cyrillic is junk by definition (the extract prompt demands English tags).
@@ -221,26 +220,26 @@ _TAG_SHAPE = re.compile(r"[a-z0-9]+(?:[ &'-]+[a-z0-9]+)*")
 # input.
 _JUNK_TAGS = frozenset({"бег", "катка", "дота", "грустная"})
 
-# Memory of delivered (B2, live 2026-11-05: «бег» then «музыка для бега»
+# Memory of delivered («бег» then «музыка для бега»
 # re-delivered the same track): look back this many of the user's
 # queries.best_title values (store.get_recent_best_titles, the same helper
 # and lookback the surprise pipeline uses). A candidate whose cleaned title
 # matches one of them never delivers again, and neither does a candidate of
-# a recently delivered ARTIST — that second cut is what kills a repeat
+# a recently delivered ARTIST - that second cut is what kills a repeat
 # winner across synonymous queries even when both queries build
 # byte-identical pools.
 _DELIVERED_LOOKBACK = 20
 
-# Pop-pollution guard (B2): the size of the tie-break penalty a POOL-source
+# Pop-pollution guard: the size of the tie-break penalty a POOL-source
 # candidate carries in the pre-rank pick order when an LLM-source candidate
 # exists in the same views band. The pick order carries no numeric scores
 # (the only scores are LLM#2's, assigned downstream in the shared rank tail
 # this pipeline must not touch), so the -0.05 materializes as a demotion
-# below the same-band LLM candidates — a tie-break, never a cross-band move.
+# below the same-band LLM candidates - a tie-break, never a cross-band move.
 _POOL_SOURCE_PENALTY = 0.05
 
-# Mix demote (q275, live 2026-11-06): the score penalty a mix-titled candidate
-# carries on the FINAL SearchOut (after the shared rank tail — unlike the pop
+# Mix demote: the score penalty a mix-titled candidate
+# carries on the FINAL SearchOut (after the shared rank tail - unlike the pop
 # guard, which runs pre-rank on the pick order). A uniform -0.30 never empties
 # the pool: demoting every candidate is order-neutral (stable sort over the
 # same relative scores), so the list always survives.
@@ -248,9 +247,9 @@ _MIX_DEMOTE = 0.30
 
 # Mix-title markers (compiled locally, case-insensitive; ONE match demotes):
 # the word "mix(es)" (a real "Remix" has no \b before "mix" and survives),
-# "megamix" (one word — \bmix\b misses it), "non-stop"/"nonstop", "1 hour",
+# "megamix" (one word - \bmix\b misses it), "non-stop"/"nonstop", "1 hour",
 # the one-word "gymmix"/"workoutmix" shapes, and the compilation credit
-# "DJ X, Y, Z - ..." (3+ comma-separated artists — 2+ comma groups — before
+# "DJ X, Y, Z - ..." (3+ comma-separated artists - 2+ comma groups - before
 # the title dash, within the first 80 chars; a plain "A, B - ..." two-artist
 # credit is NOT a mix). Deliberately narrow: '\bset\b' is too wide (a real
 # track can be called "Set") and is NOT used.
@@ -261,9 +260,9 @@ _MIX_MARKERS = (
     re.compile(r"\b1 ?hour\b", re.I),
     re.compile(r"\bgym ?mix\b", re.I),
     re.compile(r"workout ?mix", re.I),
-    # wave-3b w7: playlist-channel compilations without the word "mix"
+    # playlist-channel compilations without the word "mix"
     # («THE GAUNTLET 🔥 ... | Heavy Workout Motivation 2026», «Gym Music -
-    # Trap Music Video»). Phrase markers only — bare "playlist"/"motivation"
+    # Trap Music Video»). Phrase markers only - bare "playlist"/"motivation"
     # would hit real songs (Normani "Motivation", tracks named "Playlist").
     re.compile(r"workout ?motivation", re.I),
     re.compile(r"\bgym ?music\b", re.I),
@@ -273,7 +272,7 @@ _MIX_MARKERS = (
 
 def _plausible_tags(tags: list[str]) -> list[str]:
     """Drop tags that cannot be real Last.fm tags (junk guard): only ASCII
-    lowercase word(s) outside the junk blocklist survive — and only the
+    lowercase word(s) outside the junk blocklist survive - and only the
     survivors are ever fetched."""
     return [t for t in tags
             if _TAG_SHAPE.fullmatch(t) and t not in _JUNK_TAGS]
@@ -346,14 +345,14 @@ def _interleave(pools: list[list[str]], cap: int) -> list[str]:
 
 
 def _dedupe_queries(queries: list[str]) -> list[str]:
-    """Seed-query title echo (live F3, 2026-11-05): pool entries that are
-    the SAME SONG under different spellings or orderings — 'Hilary Duff -
+    """Seed-query title echo: pool entries that are
+    the SAME SONG under different spellings or orderings: 'Hilary Duff -
     Come Clean' in one tag pool, a reversed 'Come Clean - Hilary Duff' in
-    another (Last.fm tag charts overlap) — collapse to the first
+    another (Last.fm tag charts overlap), collapse to the first
     occurrence by normalized_title_key, so discovery does not echo one
     record as two queries (and the tag-pool seed cannot come back next to
     its own official upload). Runs after the interleave cap: a collapsed
-    duplicate simply frees its empirical slot."""
+    duplicate frees its empirical slot."""
     seen: set[str] = set()
     out = []
     for q in queries:
@@ -367,21 +366,21 @@ def _dedupe_queries(queries: list[str]) -> list[str]:
 
 def _equal_queries(llm_queries: list[str], pool_queries: list[str],
                    cap: int) -> list[str]:
-    """Equal queues (B2): the LLM#1 guesses and the empirical pool tracks
-    INTERLEAVE — llm guess, pool track, llm guess, pool track... — instead
+    """Equal queues: the LLM#1 guesses and the empirical pool tracks
+    INTERLEAVE - llm guess, pool track, llm guess, pool track... - instead
     of pools-first, so both sources feed the ranker as equals (the
     Amazon-RecSys selector pattern: the LLM wins as a list-wise SELECTOR
     over pooled candidates, and neither source monopolizes the head slots
-    that dominate the search pool). The LLM list leads the alternation —
+    that dominate the search pool). The LLM list leads the alternation -
     the live traces showed the LLM guesses were the better answers for
     pop-polluted workout/running charts. The whole list trims to `cap`;
     same-record entries collapse ACROSS sources (an LLM guess equal to a
-    pool track is one query, not two — _dedupe_queries over the merged
+    pool track is one query, not two - _dedupe_queries over the merged
     list)."""
     return _dedupe_queries(_interleave([llm_queries, pool_queries], cap))
 
 
-# --- pop-pollution guard (B2): pool provenance + the views-band tie-break ---
+# --- pop-pollution guard: pool provenance + the views-band tie-break ---
 
 def _pool_record_keys(pool_queries: list[str]) -> list[frozenset]:
     """Record-identity token sets of the empirical pool queries (the same
@@ -394,7 +393,7 @@ def _pool_record_keys(pool_queries: list[str]) -> list[frozenset]:
 def _is_pool_record(title: str, pool_keys: list[frozenset]) -> bool:
     """True when `title` is the same RECORD as one of the pool queries:
     equal cleaned token sets, or a >= 2-token subset either way (the same
-    relation the diversity guard uses for same-record grouping — 'come
+    relation the diversity guard uses for same-record grouping - 'come
     clean' is 'hilary duff come clean' minus the artist credit, and a
     decorated official upload cleans to the same set). search_metadata
     returns ONE flat merged list with no per-query grouping (the merge in
@@ -425,12 +424,12 @@ def _views_band(views) -> int:
 
 def _pool_prior_demote(filtered: list, enriched: list,
                        pool_keys: list[frozenset]) -> tuple[list, list]:
-    """Pop-pollution guard (B2), candidate side: a POOL-source candidate
+    """Pop-pollution guard, candidate side: a POOL-source candidate
     carries the -0.05 prior and sorts BELOW every LLM-source candidate of
     the SAME views band (a tie-break prefer-LLM: same band = a views tie
     for ordering purposes, so the penalty only ever demotes within a
     band). Cross-band order, noise order and the views order inside a band
-    are preserved — the sort key inserts only the band and the penalty
+    are preserved - the sort key inserts only the band and the penalty
     between the filter's existing components, so nothing moves unless a
     same-band LLM-source candidate exists to prefer. The demoted order is
     the pick order every deterministic consumer sees (the LLM#2 rank input
@@ -469,14 +468,14 @@ def _pool_prior_demote(filtered: list, enriched: list,
     return out_f, out_e
 
 
-# --- memory of delivered (B2): the two novelty cuts ---
+# --- memory of delivered: the two novelty cuts ---
 
 def _novelty_cut(filtered: list, enriched: list, keep,
                  noun: str) -> tuple[list, list]:
     """One novelty cut: keep the candidates passing `keep`, drop the rest
     from `enriched` by video_id too, log the drop count. Honest fallback
     (the surprise pattern): when the cut would drop EVERY candidate, the
-    pre-cut pool delivers anyway — an answer beats silence, and the log
+    pre-cut pool delivers anyway - an answer beats silence, and the log
     says the pool ran dry."""
     fresh = [c for c in filtered if keep(c)]
     if len(fresh) != len(filtered):
@@ -492,16 +491,16 @@ def _novelty_cut(filtered: list, enriched: list, keep,
 
 def _delivered_novelty(filtered: list, enriched: list,
                        delivered: list[str]) -> tuple[list, list]:
-    """Memory of delivered (B2) over the filtered pool, two deterministic
+    """Memory of delivered over the filtered pool, two deterministic
     cuts:
 
       1. TITLE: a candidate whose fuzzy.clean_title equals the cleaned
-         title of a recently delivered best_title drops — the same song
+         title of a recently delivered best_title drops - the same song
          (any spelling/upload) never delivers twice;
       2. ARTIST: a candidate whose canonical artist key
          (_diversity.artist_key: the validated 'Artist - Track' title
          split, channel minus '- Topic' as the fallback) equals the
-         artist key of a delivered title drops — «Hilary Duff дважды»
+         artist key of a delivered title drops - «Hilary Duff дважды»
          dies here even across synonymous queries with byte-identical
          pools, because the follow-up track by the same act cannot
          re-deliver either.
@@ -528,7 +527,7 @@ def _delivered_novelty(filtered: list, enriched: list,
     return filtered, enriched
 
 
-# --- mix handling (q275 + wave2 w7): mixes never beat real tracks, and
+# --- mix handling: mixes never beat real tracks, and
 # with a rich enough pool they leave the list entirely ---
 
 _MIX_MIN_CLEAN = 5  # real tracks needed before mixes are dropped outright
@@ -536,19 +535,19 @@ _MIX_MIN_CLEAN = 5  # real tracks needed before mixes are dropped outright
 
 def _is_mix_title(title: str) -> bool:
     """True when the title names itself a mix/compilation: one marker match
-    is enough. Real tracks survive — "Remix" has no word boundary before
+    is enough. Real tracks survive - "Remix" has no word boundary before
     "mix", and no marker touches a plain "Artist - Track" title."""
     return any(rx.search(title or "") for rx in _MIX_MARKERS)
 
 
-# Query hygiene (wave2 w7): LLM#1 guesses like "high bpm running music mix"
-# ASK YouTube for mixes — the junk enters through the query, not only the
+# Query hygiene: LLM#1 guesses like "high bpm running music mix"
+# ASK YouTube for mixes - the junk enters through the query, not only the
 # results. Stripped before discovery; a query left without meaning drops
 # out (the tag pools and the remaining guesses carry the search).
-# wave-3b w7: playlist words join the hygiene — but only as standalone
+# Playlist words join the hygiene - but only as standalone
 # playlist/compilation or PAIRED with an activity word before
 # motivation/playlist: a bare "motivation" is a real track title (Normani -
-# Motivation) and "running music" is a useful discovery phrase — both must
+# Motivation) and "running music" is a useful discovery phrase - both must
 # survive (the compilations they fetch are caught by the TITLE markers).
 _MIX_QUERY_RE = re.compile(
     r"\b(mix(es)?|megamix|mixtape|non[\s-]?stop|1[\s-]?hour|"
@@ -559,7 +558,7 @@ _MIX_QUERY_RE = re.compile(
 
 def _strip_mix_from_queries(queries: list) -> list:
     """Remove mix-words from every discovery query; never returns an empty
-    list (on total wipeout the original queries stand — a search for mixes
+    list (on total wipeout the original queries stand - a search for mixes
     still beats no search at all)."""
     cleaned, dropped = [], 0
     for q in queries or []:
@@ -576,17 +575,16 @@ def _strip_mix_from_queries(queries: list) -> list:
 
 
 def _mix_demote(out):
-    """Mix handling, the post-rank tail (q275 live + wave2 w7):
+    """Mix handling, the post-rank tail:
 
     Tier 1 (DROP): with at least _MIX_MIN_CLEAN real tracks in the final
-    list, mix-titled candidates are REMOVED — wave2's w7 card showed a
-    demoted mix still occupying a visible top-5 slot, and a demoted mix
+    list, mix-titled candidates are REMOVED - a demoted mix
     remains a dead pick in the miss chain. best re-points by video_id; a
     dropped mix-best hands the delivery slot to the score-top real track.
 
-    Tier 2 (DEMOTE, the scarce-pool fallback): fewer than 5 real tracks —
+    Tier 2 (DEMOTE, the scarce-pool fallback): fewer than 5 real tracks -
     every mix-titled candidate carries -0.30 on its LLM#2 score, the list
-    re-sorts score-descending (STABLE — equal scores keep the rank tail's
+    re-sorts score-descending (STABLE - equal scores keep the rank tail's
     order), best_index re-points by video_id (the same-record collapse
     reindex pattern in services/llm_search.py). Demoting EVERY candidate is
     order-neutral (a uniform -0.30 preserves relative scores), so the pool
@@ -612,7 +610,7 @@ def _mix_demote(out):
     for c, is_mix in zip(out.candidates, flags):
         if is_mix:
             c.score -= _MIX_DEMOTE
-    out.candidates.sort(key=lambda c: c.score, reverse=True)  # stable: the pop-guard order among equals survives (2026-11-18)
+    out.candidates.sort(key=lambda c: c.score, reverse=True)  # stable: the pop-guard order among equals survives
     if best_vid:
         new_idx = next((i for i, c in enumerate(out.candidates)
                         if c.video_id == best_vid), -1)
@@ -627,7 +625,7 @@ def _mix_demote(out):
 
 
 class MoodPipeline(SearchPipeline):
-    """Stage-2b pipeline for intent="mood": Last.fm tag pools and LLM guesses
+    """Pipeline for intent="mood": Last.fm tag pools and LLM guesses
     feed discovery as EQUAL QUEUES (interleaved); memory of delivered and a
     pop guard run before a deterministic diversity guard caps one artist."""
 
@@ -639,7 +637,7 @@ class MoodPipeline(SearchPipeline):
         memory of delivered (title + artist cuts), pop guard (pool-source
         tie-break demotion), diversity guard, the shared LLM#2 rank tail
         (SYSTEM_RANK_MOOD via rank_prompt_for), then the mix demote on the
-        final SearchOut (q275: compilation mixes -0.30, re-sorted,
+        final SearchOut (compilation mixes -0.30, re-sorted,
         best_index re-pointed by video_id)."""
         # Lazy per-call imports: services.llm_search imports this package at
         # module level (cycle), and per-call resolution honors test
@@ -682,8 +680,7 @@ class MoodPipeline(SearchPipeline):
                       len(empirical), tags[:_MAX_MOOD_TAGS], len(queries))
         elif tried_tags and queries:
             # Empirical discovery degraded to nothing even after the synonym
-            # chains: proceed on the LLM guesses as before, but say so — the
-            # silent no-op was the m1 audit finding (a).
+            # chains: proceed on the LLM guesses as before, but say so.
             _log.warning("mood discovery: all tag pools empty (tags=%r) — LLM guesses only",
                          tags[:_MAX_MOOD_TAGS])
 
@@ -701,13 +698,13 @@ class MoodPipeline(SearchPipeline):
                              clarify_question=_CLARIFY_QUESTIONS.get(f.intent, _CLARIFY_DEFAULT),
                              trace=trace)
 
-        # Equal queues (B2): llm guess, pool track, llm guess, ... — both
+        # Equal queues: llm guess, pool track, llm guess, ... - both
         # sources feed the ranker as equals; the whole list trims to
         # _MAX_QUERIES and same-record entries collapse across sources.
         queries = _equal_queries(queries, empirical, _MAX_QUERIES)
 
-        # Query hygiene (wave2 w7): "high bpm running music mix" ASKS for a
-        # mix — strip the mix-words before they ever reach YouTube.
+        # Query hygiene: "high bpm running music mix" ASKS for a
+        # mix - strip the mix-words before they ever reach YouTube.
         queries = _strip_mix_from_queries(queries)
 
         # step 3: youtube
@@ -722,7 +719,7 @@ class MoodPipeline(SearchPipeline):
             metadata_svc=ctx.metadata_svc, on_progress=ctx.on_progress, trace=trace)
         t_filter = time.perf_counter() - t_start
 
-        # --- memory of delivered (B2): the recent best_titles cut both the
+        # --- memory of delivered: the recent best_titles cut both the
         # delivered songs and the delivered ARTISTS from the pool, so a
         # synonymous repeat («бег» -> «музыка для бега», byte-identical
         # pools) cannot re-deliver the previous winner or its artist.
@@ -741,7 +738,7 @@ class MoodPipeline(SearchPipeline):
                     filtered, enriched = _delivered_novelty(
                         filtered, enriched, delivered)
 
-        # --- pop-pollution guard (B2): pool-source candidates tie-break
+        # --- pop-pollution guard: pool-source candidates tie-break
         # below same-views-band LLM-source candidates (deterministic,
         # pre-rank, cheap). ---
         filtered, enriched = _pool_prior_demote(
@@ -755,7 +752,7 @@ class MoodPipeline(SearchPipeline):
         ref_resolved = {"artist": "", "track": "", "source": "llm", "neighbors": []}
         out = await _rank_and_decide(ctx, f, queries, filtered, enriched, ref_resolved,
                                      len(raw), t_search, t_filter)
-        # --- mix demote (q275): compilation mixes tie-break below real
+        # --- mix demote: compilation mixes tie-break below real
         # tracks on the FINAL SearchOut (post-rank, like every other mood
         # guard this one owns; legacy.py stays untouched). ---
         return _mix_demote(out)
@@ -767,12 +764,12 @@ class MoodPipeline(SearchPipeline):
         the shared artist_diversity_guard
         (services.pipelines._diversity, also called by the similar
         pipeline) under mood's log label. 3+ copies of the same RECORD in
-        the top-6 (the same song under any title ordering/channel — live
-        F3) keep only the best 1; 3+ with the same canonical artist (the
+        the top-6 (the same song under any title ordering/channel)
+        keep only the best 1; 3+ with the same canonical artist (the
         (kind, token-set) from artist_key: validated "Artist - Track"
         title split, channel minus "- Topic" as the fallback, a title-hash
         bucket as the last resort) keep only the best 2 (the filter's raw
-        ordering — non-noise by views first) and the rest drop from the
+        ordering - non-noise by views first) and the rest drop from the
         whole pool, `enriched` included. Returns the (possibly unchanged)
         lists; one log line per pass when a drop happened."""
         return artist_diversity_guard(filtered, enriched, label="mood")

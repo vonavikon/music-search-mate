@@ -1,21 +1,19 @@
-"""Clarification memory (Madagascar audit, П1+П3, prod case 12.11).
+"""Clarification memory: the search keeps the source anchor across fragments.
 
-The user hunted Boston's "More Than a Feeling" via «Мадагаскар 2»: the
-from_source search was followed by FRAGMENT answers to the bot's clarifying
-questions («это трек 80х примерно, его там на кассете включают», «нет, ее
-включали в момент когда они угнали машину»). Each fragment started a FRESH
-search — the movie anchor was lost, sonar was asked literally, and it
-honestly returned songs from OTHER car-heist movies (Heathens/Suicide
-Squad, Bellbottoms/Baby Driver), which the ranker scored 1.0.
+A follow-up fragment (a vague description of the song, its era and where it
+plays) names no movie. Started as a FRESH search it loses the anchor, sonar
+is asked literally and returns songs from OTHER movies of the same kind,
+which the ranker scores 1.0.
 
-search_candidates now takes source_anchor (the dialog's LAST from_source
+search_candidates takes source_anchor (the dialog's LAST from_source
 reference, supplied by the handler) and:
-  - injects a «КОНТЕКСТ ИСТОЧНИКА» block into the LLM#1 user message
-    (persuasion: the SYSTEM_EXTRACT rule);
+  - injects a "КОНТЕКСТ ИСТОЧНИКА" (RU: "source context") block into the
+    LLM#1 user message (persuasion: the SYSTEM_EXTRACT rule);
   - deterministically populates an empty extract reference source from the
     anchor for from_source/this_track (guarantee: sonar/rank/YouTube always
-    see the movie), mirroring it into signals — the transport the rank
-    input reads (_format_for_rank renders the «Источник:» line from it).
+    see the movie), mirroring it into signals, the transport the rank input
+    reads: _format_for_rank renders the "Источник:" (RU: "Source") line
+    from it.
 
 Driving pattern mirrors test_llm_search.py: chat_json mocked with parsed
 dicts, search_metadata patched, the REAL FromSourcePipeline runs end to end
@@ -38,14 +36,14 @@ pytestmark = pytest.mark.usefixtures("no_ytdlp_network")
 # ════ helpers ════
 
 _ANCHOR = "мадагаскар 2"
-# Fragment answers of the 12.11 case: no source of their own, >=4 words and
-# no referential markers -> _is_referential is False, so the plain user
-# message is EXACTLY the description (the assertions below rely on that).
+# A fragment answer with no source of its own, >=4 words and no referential
+# markers: _is_referential is False, so the plain user message is EXACTLY the
+# description (the assertions below rely on that).
 _FRAGMENT = "нет, ее включали в момент когда они угнали машину"
 
 
 def _extract_json(intent="from_source", reference=None, queries=None):
-    """LLM#1 extract — an already-parsed dict (chat_json mock returns it)."""
+    """LLM#1 extract: an already-parsed dict (the chat_json mock returns it)."""
     return {
         "intro": "Ищем: саундтрек из фильма.",
         "intent": intent,
@@ -59,7 +57,7 @@ def _extract_json(intent="from_source", reference=None, queries=None):
 
 
 def _rank_json(best_index=0):
-    """LLM#2 rank — an already-parsed dict."""
+    """LLM#2 rank: an already-parsed dict."""
     return {
         "ranked": [
             {"video_id": "v1", "score": 0.95, "rationale": "Саундтрек фильма."},
@@ -117,7 +115,7 @@ async def _run(bothub_client, extract, source_anchor=_ANCHOR, rank=None):
 
 class _EchoRefPipeline:
     """route() stand-in (the test_search_choke.py pattern): returns a minimal
-    SearchOut whose reference IS ctx.extract's reference — asserting on it
+    SearchOut whose reference IS ctx.extract's reference; asserting on it
     pins what every real pipeline receives from the mutated extract."""
 
     async def run(self, ctx):
@@ -142,7 +140,7 @@ async def _run_stubbed(bothub_client, extract, source_anchor=_ANCHOR):
 @pytest.mark.asyncio
 async def test_anchor_block_injected_into_extract_prompt(bothub_client):
     """source_anchor renders as a SEPARATE prefixed block before the user's
-    words — the fragment itself stays untouched (not glued)."""
+    words; the fragment itself stays untouched (not glued)."""
     out, rec = await _run(bothub_client, _extract_json())
     user = rec.calls[0]["user"]
     first_line, _, rest = user.partition("\n")
@@ -156,9 +154,9 @@ async def test_anchor_block_injected_into_extract_prompt(bothub_client):
 
 @pytest.mark.asyncio
 async def test_anchor_inherited_into_empty_reference(bothub_client, caplog):
-    """Extract (from_source) leaves the reference source empty -> the anchor
+    """Extract (from_source) leaves the reference source empty, so the anchor
     populates it deterministically: SearchOut.reference carries the movie
-    even though LLM#1 never named it. The log line is the audit trail."""
+    even though LLM#1 never named it. The log line is the trace."""
     with caplog.at_level(logging.INFO, logger="bot.llm_search"):
         out, _ = await _run(bothub_client, _extract_json())
     assert out.reference.get("source") == _ANCHOR
@@ -170,7 +168,7 @@ async def test_anchor_inherited_for_this_track_too(bothub_client):
     """this_track with an empty reference inherits as well (the fragment may
     read as "a concrete track I'm hunting"); the hunt stays anchored to the
     movie. Pinned at the search_candidates seam (route stubbed like
-    test_search_choke.py) — the assert reads ctx.extract's reference, the
+    test_search_choke.py): the assert reads ctx.extract's reference, the
     exact dict every pipeline receives."""
     out = await _run_stubbed(bothub_client,
                              _extract_json(intent="this_track"))
@@ -179,8 +177,9 @@ async def test_anchor_inherited_for_this_track_too(bothub_client):
 
 @pytest.mark.asyncio
 async def test_no_inheritance_for_mood_or_similar(bothub_client):
-    """similar/mood never borrow the anchor (КОНТЕКСТ НЕ СОЗДАЁТ РЕФЕРЕНС):
-    ctx.extract's reference stays exactly what LLM#1 returned."""
+    """similar/mood never borrow the anchor: the "КОНТЕКСТ НЕ СОЗДАЁТ РЕФЕРЕНС"
+    rule (RU: "context does not create a reference") keeps ctx.extract's
+    reference exactly what LLM#1 returned."""
     for intent in ("similar", "mood"):
         out = await _run_stubbed(bothub_client, _extract_json(intent=intent))
         assert not (out.reference.get("source") or "").strip(), intent
@@ -191,8 +190,7 @@ async def test_no_inheritance_for_mood_or_similar(bothub_client):
 @pytest.mark.asyncio
 async def test_no_anchor_prompt_and_reference_untouched(bothub_client):
     """Without source_anchor the extract user message is byte-identical to
-    the description (no context line) and the reference stays empty — the
-    previous behavior exactly."""
+    the description (no context line) and the reference stays empty."""
     rec = _Recorder(_extract_json(), _rank_json())
     with patch.object(bothub_client, "chat_json", side_effect=rec):
         with patch("services.llm_search.search_metadata") as mock_yt:
@@ -220,9 +218,9 @@ async def test_empty_anchor_string_is_no_anchor(bothub_client):
 
 @pytest.mark.asyncio
 async def test_own_reference_source_not_overridden(bothub_client, caplog):
-    """The query names its own source («Такси 2») and LLM#1 returns it in
-    reference.source -> the anchor must NOT clobber it, and no inheritance
-    log fires."""
+    """The query names its own source («Такси 2», RU: "Taxi 2") and LLM#1
+    returns it in reference.source: the anchor must NOT clobber it, and no
+    inheritance log fires."""
     with caplog.at_level(logging.INFO, logger="bot.llm_search"):
         out, _ = await _run(
             bothub_client,
@@ -233,20 +231,20 @@ async def test_own_reference_source_not_overridden(bothub_client, caplog):
     assert "source anchor inherited" not in caplog.text
 
 
-# ════ 5. П3: the source reaches the rank input ════
+# ════ 5. the source reaches the rank input ════
 
 @pytest.mark.asyncio
 async def test_rank_prompt_carries_source_line(bothub_client):
-    """The 12.11 root cause at the rank stage: the fragment named no movie,
-    so the ranker happily scored OTHER car-heist soundtracks 1.0. The rank
-    user message must now carry an explicit «Источник:» line with the
-    movie, and the source must not leak into the Сигналы join."""
+    """A fragment names no movie, so the ranker scores OTHER soundtracks of
+    the same kind 1.0. The rank user message carries an explicit "Источник:"
+    (RU: "Source") line with the movie, and the source does not leak into
+    the signals join."""
     out, rec = await _run(bothub_client, _extract_json())
     rank_user = rec.calls[1]["user"]
     assert "Источник:" in rank_user
     assert _ANCHOR in rank_user
     assert f"Источник: {_ANCHOR}" in rank_user
-    # dedicated line only — no duplicate "source=..." fragment in Сигналы
+    # dedicated line only: no duplicate "source=..." fragment in the signals join
     assert "source=" not in rank_user
     assert out.candidates and out.best_index == 0
 
@@ -254,8 +252,8 @@ async def test_rank_prompt_carries_source_line(bothub_client):
 @pytest.mark.asyncio
 async def test_rank_prompt_carries_own_source_too(bothub_client):
     """A reference source LLM#1 itself returned (following the
-    УНАСЛЕДОВАННЫЙ ИСТОЧНИК rule) is mirrored into the rank input the same
-    way — visible whatever its origin."""
+    "УНАСЛЕДОВАННЫЙ ИСТОЧНИК" rule, RU: "inherited source") is mirrored into
+    the rank input the same way: visible whatever its origin."""
     _, rec = await _run(
         bothub_client,
         _extract_json(reference={"artist": None, "track": None,
@@ -263,10 +261,11 @@ async def test_rank_prompt_carries_own_source_too(bothub_client):
     assert "Источник: Такси 2" in rec.calls[1]["user"]
 
 
-# ════ unit: the «Источник:» rendering contract of _format_for_rank ════
+# ════ unit: the "Источник:" (RU: "Source") rendering contract of _format_for_rank ════
 
 def test_format_for_rank_source_from_reference_param():
-    """reference.source wins and renders as its own line after Описание."""
+    """reference.source wins and renders as its own line after the "Описание:"
+    (RU: "Description") line."""
     out = _format_for_rank("нет, другую", {"era": "1980s"}, [],
                            reference={"artist": None, "track": None,
                                       "source": "мадагаскар 2"})
@@ -276,9 +275,9 @@ def test_format_for_rank_source_from_reference_param():
 
 
 def test_format_for_rank_source_from_signals_transport():
-    """signals["source"] (the extract-side inheritance transport — the shared
+    """signals["source"] (the extract-side inheritance transport: the shared
     rank tail passes only signals) renders the same line and stays OUT of
-    the Сигналы join."""
+    the signals join."""
     out = _format_for_rank("нет, другую", {"era": "1980s", "source": "мадагаскар 2"}, [])
     assert "Источник: мадагаскар 2" in out
     assert "Сигналы: era=1980s" in out
@@ -286,13 +285,13 @@ def test_format_for_rank_source_from_signals_transport():
 
 
 def test_format_for_rank_no_source_line_without_source():
-    """No source anywhere -> the message is exactly the pre-12.11 shape
-    (byte-comparable skeleton: Описание, then Сигналы)."""
+    """No source anywhere: the message is the two-line skeleton ("Описание:",
+    then "Сигналы:", RU: "Description", "Signals")."""
     out = _format_for_rank("песня из рекламы", {"genre": "rock"}, [])
     assert out.splitlines()[:2] == ["Описание: песня из рекламы", "Сигналы: genre=rock"]
 
 
-# ════ circular-clarify sanitizer (13.11, F1 incident) ════
+# ════ circular-clarify sanitizer ════
 
 @pytest.mark.asyncio
 async def test_circular_clarify_replaced_with_scene_question(bothub_client):

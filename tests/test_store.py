@@ -98,7 +98,7 @@ async def test_insert_feedback(store_db):
         feedback="hit",
         shown_rank=1,
     )
-    # строка читается обратно: до 27.11 тестом была лишь отсутствие ошибки
+    # the row is read back and checked field by field
     async with aiosqlite.connect(str(store_db)) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
@@ -229,16 +229,16 @@ async def test_get_user_hit_artists_empty(store_db):
     assert await store.get_user_hit_artists(user_id=42) == []
 
 
-# ════ stale-hit fallback: hit titles without "Artist - Track" (live 2026-11-05) ════
+# ════ stale-hit fallback: hit titles without "Artist - Track" ════
 
 async def test_get_user_hit_artists_fallback_to_linked_query_candidates(
         store_db, monkeypatch):
-    """Live 2026-11-05 stale hits: today's hits stored as bare titles
-    ('King of Dreams', no dash split) used to drop out of the taste pool.
-    The artist now falls back to the LINKED query's stored candidate
-    channel: candidates_json entry matching the feedback video_id, minus
-    ' - Topic' -> 'Deep Purple'. A parsable title still wins over the
-    channel (a label channel must not steal attribution)."""
+    """Stale hits: hits stored as bare titles ('King of Dreams', no dash
+    split) would drop out of the taste pool. The artist falls back to the
+    LINKED query's stored candidate channel: the candidates_json entry
+    matching the feedback video_id, minus ' - Topic' -> 'Deep Purple'. A
+    parsable title still wins over the channel (a label channel must not
+    steal attribution)."""
     await store.init_db()
     monkeypatch.setattr(store, "time", _Clock())
     qid = await store.insert_query(**_insert_kwargs(
@@ -276,7 +276,7 @@ async def test_get_user_hit_artists_fallback_pointer_variants(store_db, monkeypa
     """Fallback pointer variants: the feedback video_id leads; when it is
     absent from the stored blob the shown_rank index attributes instead;
     a NULL/corrupt candidates blob or an out-of-range rank keeps the row
-    skipped (the pre-fallback behavior)."""
+    skipped (no fallback pointer is built)."""
     await store.init_db()
     monkeypatch.setattr(store, "time", _Clock())
     qid = await store.insert_query(**_insert_kwargs(
@@ -308,9 +308,9 @@ async def test_get_user_hit_artists_fallback_pointer_variants(store_db, monkeypa
 
 
 async def test_get_recent_best_titles(store_db, monkeypatch):
-    """The delivered-titles lookback for the surprise exclusion (live F5):
-    newest first (id DESC), NULL/empty titles skipped, other users ignored,
-    limit honored."""
+    """The delivered-titles lookback for the surprise exclusion: newest first
+    (id DESC), NULL/empty titles skipped, other users ignored, limit
+    honored."""
     await store.init_db()
     monkeypatch.setattr(store, "time", _Clock())
     for i, title in enumerate(["Old Track", None, "Mid Track", "  "]):
@@ -507,7 +507,7 @@ async def test_file_cache_roundtrip(store_db):
     assert row["year"] == "1965"
     assert row["genre"] == "rock"
     assert row["bio"] == "nostalgic"
-    # the artwork is both written and read (the column used to be dead)
+    # the artwork is both written and read
     assert row["artwork_url"] == "https://example.com/600x600bb.jpg"
 
 
@@ -601,8 +601,8 @@ async def test_usage_migration_null_backfill(store_db):
     ALTER without DEFAULT produced NULLs: incr NULL+1=NULL, and .get() returned None."""
     import aiosqlite as _a
     from datetime import datetime, timezone
-    # incr_usage writes into TODAY's row: a hardcoded date broke the test at
-    # the first UTC midnight after it was written
+    # incr_usage writes into TODAY's row: a hardcoded date would break the
+    # test at the first UTC midnight after it was written
     day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     async with _a.connect(str(store_db)) as db:
         await db.execute(
@@ -621,13 +621,14 @@ async def test_usage_migration_null_backfill(store_db):
     assert u["facts"] == 0 and u["videos"] == 0  # zero, not None
     await store.incr_usage(7, "facts")
     u = await store.get_usage(7, day=day)
-    assert u["facts"] == 1  # NULL+1 is no longer NULL
+    assert u["facts"] == 1  # NULL+1 is 1, not NULL
 
 
 async def test_incr_usage_after_migration_no_nulls(store_db):
-    """The facts/videos columns were added via ALTER without DEFAULT (the
-    production DB shape of that era). The first write of a new day used to fill
-    only the incremented column -> NULLs elsewhere -> NULL+1=NULL."""
+    """The facts/videos columns are added via ALTER without DEFAULT (the
+    legacy production DB shape). Without the backfill the first write of a
+    new day fills only the incremented column -> NULLs elsewhere ->
+    NULL+1=NULL."""
     import aiosqlite as _a
     async with _a.connect(str(store_db)) as db:
         await db.execute(

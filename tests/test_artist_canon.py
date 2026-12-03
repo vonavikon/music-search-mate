@@ -38,8 +38,8 @@ async def test_film_marker_canonizes_to_best_overlap_not_first_result():
 
 
 async def test_live_case_where_is_my_mind_canonizes_to_pixies():
-    """The second live example: "Fight Club - Where Is My Mind?" -> Pixies.
-    Punctuation ("?") is stripped before the token comparison."""
+    """"Fight Club - Where Is My Mind?" -> Pixies: punctuation ("?") is
+    stripped before the token comparison."""
     fake = FakeMeta([
         {"artist": "Tribute Covers", "name": "Where Is Your Mind", "listeners": 800},  # 3/4
         {"artist": "Pixies", "name": "Where Is My Mind?", "listeners": 3000},          # 4/4
@@ -56,7 +56,7 @@ async def test_year_in_parentheses_triggers_canonization():
 
 
 async def test_all_caps_with_digits_triggers_canonization():
-    """No listed marker word here — the all-caps >3 words + digits pattern
+    """No listed marker word here: the all-caps >3 words + digits pattern
     ("TERMINATOR 2 JUDGMENT DAY THEME") is the trigger."""
     fake = FakeMeta([{"artist": "Brad Fiedel", "name": "Terminator 2 Theme",
                       "listeners": 40}])
@@ -71,12 +71,12 @@ async def test_russian_soundtrack_marker_triggers():
     assert out == "Hans Zimmer"
 
 
-# --- curated film-title seed: the bare flagship case ---
+# --- curated film-title seed: a bare film title ---
 
 async def test_bare_seeded_film_title_canonizes():
-    """The flagship live case: bare "Fight Club" (no markers, plausible word
-    count) is in the curated seed -> the performer fast path is skipped and
-    Last.fm canonizes to the real performer."""
+    """A bare film title: "Fight Club" (no markers, plausible word count) is
+    in the curated seed -> the performer fast path is skipped and Last.fm
+    canonizes to the real performer."""
     fake = FakeMeta([
         {"artist": "Talk Talk", "name": "My Life", "listeners": 5000},  # 1/4 overlap
         {"artist": "The Dust Brothers", "name": "This Is Your Life", "listeners": 900},
@@ -87,8 +87,8 @@ async def test_bare_seeded_film_title_canonizes():
 
 
 async def test_bare_seeded_ru_title_matches_normalized():
-    """Hyphens/case fall away on both sides: "Кин-дза-дза" hits its
-    normalized seed entry and canonizes."""
+    """Hyphens/case fall away on both sides: "Кин-дза-дза" (RU: "Kin-dza-dza",
+    a film title) hits its normalized seed entry and canonizes."""
     fake = FakeMeta([{"artist": "Giya Kancheli", "name": "Melody", "listeners": 30}])
     out = await canonize_artist("Кин-дза-дза", "Melody", fake)
     assert out == "Giya Kancheli"
@@ -97,7 +97,7 @@ async def test_bare_seeded_ru_title_matches_normalized():
 
 async def test_seed_entries_are_stored_normalized():
     """Every frozenset entry is a fixed point of _norm (casefold, punctuation
-    out) — lookups against raw artist strings never miss on formatting."""
+    out): lookups against raw artist strings never miss on formatting."""
     assert FILM_TITLE_ARTISTS
     assert all(_norm(t) == t for t in FILM_TITLE_ARTISTS)
 
@@ -155,7 +155,7 @@ async def test_threshold_half_is_inclusive():
 
 
 async def test_original_artist_already_correct_returns_empty():
-    """Last.fm confirms the same artist (case/punctuation-insensitive) — no
+    """Last.fm confirms the same artist (case/punctuation-insensitive): no
     substitution."""
     fake = FakeMeta([{"artist": "fight club soundtrack",
                       "name": "This Is Your Life", "listeners": 20}])
@@ -173,11 +173,12 @@ async def test_track_search_empty_results_returns_empty():
     assert fake.calls == [("This Is Your Life", 5)]
 
 
-# --- HEAD track_search shape: rows without a title ---
+# --- track_search rows without a title ---
 
 async def test_untitled_rows_fall_back_to_top_listeners():
-    """MetadataService.track_search (HEAD) returns [{artist, listeners}] with no
-    title field: the query is the title match, so the top hit is trusted."""
+    """MetadataService.track_search returns [{artist, listeners}] rows with
+    no title field: the query is the title match, so the top hit is
+    trusted."""
     fake = FakeMeta([
         {"artist": "The Dust Brothers", "listeners": 120},
         {"artist": "Some Cover Act", "listeners": 3},

@@ -1,24 +1,23 @@
-"""Tests for the SimilarPipeline (Stage 2a of the pipeline refactor).
+"""Tests for the SimilarPipeline.
 
 Contract under test:
   - routing: "similar" and its normalized variants reach ONE shared,
     stateless SimilarPipeline; from_source, None and unknown intents stay
     on the shared LegacyPipeline;
-  - behavior-preserving move from LegacyPipeline.run: the _resolve_reference
-    block and the getSimilar-neighbors query injection (with the ref_key
-    self-exclusion) now live in SimilarPipeline; discovery/filter/rank reuse
-    the shared legacy helpers — the similar flow keeps its SearchOut shape
-    (ranked candidates, the reference banned to the tail, the LLM queries
-    preserved after the neighbors);
+  - SimilarPipeline holds the _resolve_reference block and the
+    getSimilar-neighbors query injection (with the ref_key self-exclusion);
+    discovery/filter/rank reuse the shared legacy helpers, the similar
+    flow keeps its SearchOut shape (ranked candidates, the reference banned
+    to the tail, the LLM queries preserved after the neighbors);
   - the LLM#2 rank call receives SYSTEM_RANK_SIMILAR as the system prompt
-    (Stage 2a prompt split; selected by normalized intent, so a variant
-    spelling like "similar_tracks" ranks under the same prompt), while
-    LLM#1 keeps SYSTEM_EXTRACT;
-  - the shared artist diversity guard (mood's «не три трека одного
-    исполнителя» rule, acceptance s3: four Jethro Tull tracks in a top-5):
-    3+ of the top-6 filtered candidates from one canonical artist — the
+    (selected by normalized intent, so a variant spelling like
+    "similar_tracks" ranks under the same prompt), while LLM#1 keeps
+    SYSTEM_EXTRACT;
+  - the shared artist diversity guard (the «не три трека одного исполнителя»
+    rule of the mood pipeline, RU: "not three tracks of one artist"): 3+ of
+    the top-6 filtered candidates from one canonical artist, where the
     "Artist - Track" title split and the "Artist - Topic" channel fallback
-    unify into ONE key — keep only the best 2 before ranking, enriched
+    unify into ONE key, keep only the best 2 before ranking, enriched
     trimmed consistently; two same-artist candidates never trigger it.
 
 Mocking follows tests/test_llm_search.py: BothubClient.chat_json patched on
@@ -52,7 +51,7 @@ pytestmark = pytest.mark.usefixtures("no_ytdlp_network")
 # ════ helpers (canned fixtures from test_llm_search.py, similar tests) ════
 
 def _extract_json(intent="similar", reference=None, target=None, queries=None):
-    """LLM#1 extract — a fake parsed dict (similar flavor)."""
+    """LLM#1 extract - a fake parsed dict (similar flavor)."""
     return {
         "intro": "Ищем в этом вайбе...",
         "intent": intent,
@@ -66,7 +65,7 @@ def _extract_json(intent="similar", reference=None, target=None, queries=None):
 
 
 def _rank_json(best_index=0, confidence="high", need_clarify=False):
-    """LLM#2 rank — a fake parsed dict."""
+    """LLM#2 rank - a fake parsed dict."""
     return {
         "ranked": [
             {"video_id": "v1", "score": 0.95, "rationale": "Отличный грув."},
@@ -145,7 +144,7 @@ def test_route_similar_to_dedicated_pipeline():
     assert route("similar_tracks") is p
     assert route("  SIMILAR_MUSIC ") is p
     # the non-similar keys stay legacy (one shared instance); "mood" has its
-    # own pipeline since Stage 2b, so a genuinely unknown string stands in
+    # own pipeline, so a genuinely unknown string stands in
     legacy = route(None)
     assert isinstance(legacy, LegacyPipeline)
     assert route(None) is legacy
@@ -168,7 +167,7 @@ def test_similar_pipeline_is_stateless():
 async def test_similar_e2e_shape_and_rank_prompt(bothub_client):
     """The plain similar flow (no reference fields): resolve does not start,
     the LLM queries search as-is, and the SearchOut carries the same fields
-    as before the move — ranked candidates, best_index, verdict. The rank
+    as before the move - ranked candidates, best_index, verdict. The rank
     call gets SYSTEM_RANK_SIMILAR; LLM#1 still gets SYSTEM_EXTRACT."""
     captured = {}
     extract = _extract_json(intent="similar")
@@ -182,7 +181,7 @@ async def test_similar_e2e_shape_and_rank_prompt(bothub_client):
             mock_yt.side_effect = cap
             out = await search_candidates("Хочу рок помягче", bothub_client)
 
-    # SearchOut shape (assertions of the pre-split test_similar_search)
+    # SearchOut shape
     assert out.intent == "similar"
     assert out.confidence == "high"
     assert len(out.candidates) == 3
@@ -227,7 +226,7 @@ async def test_reference_resolved_neighbors_injected_reference_banned(bothub_cli
 
             async def cap(queries, per_query=20, on_progress=None):
                 # both the resolve step (per_query=3) and discovery
-                # (per_query=20) see the same pool — same as the canned mock
+                # (per_query=20) see the same pool - same as the canned mock
                 # in test_llm_search.py
                 if per_query == 20:
                     captured["queries"] = list(queries)
@@ -253,10 +252,10 @@ async def test_reference_resolved_neighbors_injected_reference_banned(bothub_cli
 
 @pytest.mark.asyncio
 async def test_rank_payload_marks_empirical_neighbors(bothub_client):
-    """Doctrine s3, layer 2 e2e: the candidates list the LLM#2 ranker sees
-    carries a deterministic [neighbor?] marker on the candidates whose
-    channel IS a getSimilar neighbor of the resolved reference — and only on
-    them (the genre-mate and the banned reference carry no marker)."""
+    """Layer 2, end to end: the candidates list the LLM#2 ranker sees carries
+    a deterministic [neighbor?] marker on the candidates whose channel IS a
+    getSimilar neighbor of the resolved reference, and only on them (the
+    genre-mate and the banned reference carry no marker)."""
     svc = _MetaSvcQ89(
         matches=[{"artist": "The Moody Blues", "listeners": 900000}],
         neighbors=["Barclay James Harvest", "The Strawbs"],
@@ -344,7 +343,7 @@ async def test_neighbor_self_exclusion_from_queries(bothub_client):
 @pytest.mark.asyncio
 async def test_no_reference_fields_no_resolution(bothub_client):
     """similar without reference fields: resolution does not start (neither
-    track_search nor getSimilar is called) — the gating moved unchanged."""
+    track_search nor getSimilar is called) - the gating moved unchanged."""
     svc = _MetaSvcQ89()
     captured = {}
     extract = _extract_json(intent="similar",
@@ -417,11 +416,11 @@ def _cand_div(vid: str, title: str, channel: str, views: int = 1000) -> dict:
 
 
 def test_diversity_guard_unifies_title_split_and_channel_keys(caplog):
-    """Acceptance s3: one artist held 4 of the top-6 slots — two candidates
-    keyed by the 'Artist - Track' title split, two by the 'Artist - Topic'
-    channel fallback. The shared artist key counts them as ONE artist: only
-    the best 2 survive, the other artists stay in place, the enriched list
-    drops the same video_ids, and the log line carries the similar label."""
+    """One artist can hold 4 of the top-6 slots: two candidates keyed by the
+    'Artist - Track' title split, two by the 'Artist - Topic' channel
+    fallback. The shared artist key counts them as ONE artist: only the
+    best 2 survive, the other artists stay in place, the enriched list drops
+    the same video_ids, and the log line carries the similar label."""
     filtered = [
         _cand_div("v1", "Jethro Tull - Aqualung", "Jethro Tull - Topic", 500),
         _cand_div("v2", "Locomotive Breath", "Jethro Tull - Topic", 400),
@@ -446,7 +445,7 @@ def test_diversity_guard_unifies_title_split_and_channel_keys(caplog):
 
 def test_diversity_guard_two_same_artist_below_trigger():
     """Two same-artist candidates never reach the 3+ trigger: both lists come
-    back unchanged (identity — mood's no-trigger contract holds for similar
+    back unchanged (identity - mood's no-trigger contract holds for similar
     too)."""
     filtered = [
         _cand_div("v1", "Jethro Tull - Aqualung", "Jethro Tull - Topic", 500),
@@ -462,10 +461,10 @@ def test_diversity_guard_two_same_artist_below_trigger():
 
 @pytest.mark.asyncio
 async def test_diversity_guard_caps_crowded_artist_before_rank(bothub_client, caplog):
-    """Acceptance s3, e2e: four same-artist candidates reach the filter — the
-    guard trims the pool to 2 BEFORE ranking, so the LLM#2 rank payload (and
-    the SearchOut) carries at most 2 of the crowded artist; the untouched
-    other artist still ranks."""
+    """Four same-artist candidates reach the filter: the guard trims the pool
+    to 2 BEFORE ranking, so the LLM#2 rank payload (and the SearchOut)
+    carries at most 2 of the crowded artist; the untouched other artist
+    still ranks."""
     captured = {}
     extract = _extract_json(intent="similar")
     entries = [
@@ -514,7 +513,7 @@ async def test_diversity_guard_caps_crowded_artist_before_rank(bothub_client, ca
     assert "similar diversity" in caplog.text
 
 
-# ════ 5. miss-streak restart (live-test F2, 2026-11-05) ════
+# ════ 5. miss-streak restart ════
 
 _F2_NEIGHBORS = ["Justin Hayward", "Procol Harum", "Jethro Tull",
                  "King Crimson", "The Alan Parsons Project", "Genesis"]
@@ -533,8 +532,7 @@ def _f2_svc():
 @pytest.mark.asyncio
 async def test_zero_streak_keeps_first_neighbor_window(bothub_client):
     """Default restart_streak=0: the window is the FIRST _NEIGHBOR_QUERIES
-    neighbors, byte-identical to today's discovery (F2 leaves the no-restart
-    path untouched)."""
+    neighbors (the no-restart path is untouched)."""
     svc = _f2_svc()
     captured = {}
     extract = _extract_json(
@@ -560,9 +558,10 @@ async def test_zero_streak_keeps_first_neighbor_window(bothub_client):
 
 @pytest.mark.asyncio
 async def test_restart_streak_rotates_neighbor_window(bothub_client):
-    """F2: with restart_streak=2 (two «Не то») the discovery window slides to
-    neighbors[2:2+_NEIGHBOR_QUERIES] — the NEXT three neighbors instead of
-    the same first three that produced the rejected pool."""
+    """With restart_streak=2 (two «Не то», RU: "Not it" presses) the discovery
+    window slides to neighbors[2:2+_NEIGHBOR_QUERIES]: the NEXT three
+    neighbors instead of the same first three that produced the rejected
+    pool."""
     svc = _f2_svc()
     captured = {}
     extract = _extract_json(
@@ -594,8 +593,8 @@ async def test_restart_streak_rotates_neighbor_window(bothub_client):
 
 @pytest.mark.asyncio
 async def test_restart_echo_guard_drops_llm_query_echoes(bothub_client):
-    """F2: on a restart with excluded_titles the LLM#1 guesses echoing the
-    rejected song/artist are dropped before discovery — the 'Procol Harum
+    """On a restart with excluded_titles the LLM#1 guesses echoing the
+    rejected song/artist are dropped before discovery: the 'Procol Harum
     A Whiter Shade of Pale' query must not re-run."""
     svc = _f2_svc()
     captured = {}
@@ -630,7 +629,7 @@ async def test_restart_echo_guard_drops_llm_query_echoes(bothub_client):
 
 @pytest.mark.asyncio
 async def test_restart_full_f2_scenario(bothub_client, caplog):
-    """F2 end to end: streak-2 restart with title exclusions — rotated
+    """End to end: a streak-2 restart with title exclusions gives a rotated
     neighbor window, echo-guarded LLM queries, and the same-title candidates
     (other channels/uploads) dropped from the pool before ranking."""
     import logging
@@ -681,7 +680,7 @@ async def test_restart_full_f2_scenario(bothub_client, caplog):
     assert "echo guard: dropped 2 restart query(ies)" in caplog.text
 
 
-# ════ 6. B1 (research П4): sonar rescue of a low-confidence channel ════
+# ════ 6. sonar rescue of a low-confidence channel ════
 
 _B1_NEIGHBORS = ["David Lindley", "Lowell George", "Peter Case",
                  "Flaco Jiménez", "John Hiatt", "Jorge Calderón"]
@@ -689,12 +688,12 @@ _B1_NEIGHBORS = ["David Lindley", "Lowell George", "Peter Case",
 
 @pytest.mark.asyncio
 async def test_b1_sonar_rescue_resolves_reference_and_leads_discovery(bothub_client, caplog):
-    """The live П4 case e2e («похожее на Ry Cooder - Dior wild man», a DIOR-ad
-    fan upload unknown to Last.fm): Last.fm misses, the only yt-dlp channel is
-    an aggregator the credibility filter rejected -> one sonar question
-    rescues Ry Cooder (source="sonar"), HIS getSimilar neighbors lead
-    discovery, the rescued reference is banned to the tail, and the
-    low-confidence warning stays silent."""
+    """End to end with a fan upload unknown to Last.fm (a DIOR ad video of a
+    Ry Cooder song): Last.fm misses, the only yt-dlp channel is an aggregator
+    the credibility filter rejected -> one sonar question rescues Ry Cooder
+    (source="sonar"), HIS getSimilar neighbors lead discovery, the rescued
+    reference is banned to the tail, and the low-confidence warning stays
+    silent."""
     import logging
     bothub_client._sonar_model = "sonar"
     svc = _MetaSvcQ89(matches=[], neighbors=list(_B1_NEIGHBORS),
@@ -742,7 +741,8 @@ async def test_b1_sonar_rescue_resolves_reference_and_leads_discovery(bothub_cli
                         "похожее на Ry Cooder Dior wild man", bothub_client,
                         metadata_svc=svc)
 
-    # the sonar rescue fired with the П4 question and resolved the reference
+    # the sonar rescue fired with the «похожее на трек:» (RU: "similar to the track:")
+    # question and resolved the reference
     assert "похожее на трек: Ry Cooder - Dior wild man" in captured["sonar_q"]
     assert "sonar rescued" in caplog.text
     assert "channel fallback kept low-confidence" not in caplog.text
@@ -756,11 +756,11 @@ async def test_b1_sonar_rescue_resolves_reference_and_leads_discovery(bothub_cli
     assert out.candidates[-1].video_id == "v2"
 
 
-# ═══ 9. (24.11.2026) the reference's own source: the «похожее» loop ═══
-# The owner asked for "similar" to a Europa Universalis soundtrack cue (a fan
-# upload, uploader "DejvCz" in reference.artist) and kept getting other cues
-# of the same game: the source went into a discovery query and the ranker
-# rewarded "same game, main theme" with 1.0.
+# ═══ 9. the reference's own source: the "similar" loop ═══
+# Failure shape: a "similar" request for a soundtrack cue of a game (a fan
+# upload, the uploader in reference.artist, the game in reference.source)
+# keeps returning other cues of the same game: the source goes into a
+# discovery query and the ranker rewards "same game, main theme" with 1.0.
 
 def _src_c(vid, title, channel="Chan - Topic", views=100000):
     return {"video_id": vid, "title": title, "channel": channel,
@@ -816,8 +816,7 @@ async def test_resolve_reference_sonar_question_names_source_and_uploader(monkey
     """A fan upload of a soundtrack cue: Last.fm misses, the yt-dlp probe finds
     nothing credible -> ONE sonar question that names the SOURCE and the
     uploader, and the composer it returns becomes the canonical artist with
-    his empirical neighbors. (The old question named neither and the answer
-    was «исполнитель: Conflict».)"""
+    his empirical neighbors."""
     from services import llm_search as L
     questions = []
 
@@ -896,7 +895,7 @@ def test_prompts_carry_the_same_source_rules():
     assert "reference.source" in SYSTEM_EXTRACT and "НЕ добавляй" in SYSTEM_EXTRACT
     assert "ТОГО ЖЕ источника" in SYSTEM_RANK_SIMILAR
     assert "«Та же игра»" in SYSTEM_RANK_SIMILAR
-    # the legacy combined prompt is kept verbatim (Stage 2a contract)
+    # the legacy combined prompt is kept verbatim
     assert "ТОГО ЖЕ источника" not in __import__("services.llm_search", fromlist=["SYSTEM_RANK"]).SYSTEM_RANK
 
 

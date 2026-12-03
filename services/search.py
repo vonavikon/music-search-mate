@@ -14,14 +14,11 @@ log = logging.getLogger("services.search")
 # Hard cap on synchronous yt-dlp calls run in a ThreadPoolExecutor.
 # socket_timeout/retries bound only socket I/O, not the whole extract_info
 # (pagination, backoff between retries, rate-limit): without wait_for a hung
-# extract stalls the whole pipeline's asyncio.gather (incident 2026-08-31
-# "Saloondria", 54 min). Values keep headroom over socket+retries.
-# (2026-11-01) SC timeout tightened 90s -> 18s and SC moved to a fallback
-# phase: a hung scsearch produced a latency tail exactly at the timeout
-# (Langfuse: max youtube-search = 90.0s). SC search is now secondary: it
-# runs only when the YouTube pool comes up short.
+# extract stalls the whole pipeline's asyncio.gather. Values keep headroom
+# over socket+retries.
+# SC search is secondary: it runs only when the YouTube pool comes up short.
 _SEARCH_TIMEOUT = 60.0      # ytsearch: socket_timeout=30, retries=3
-_SEARCH_SC_TIMEOUT = 18.0   # scsearch (fallback phase): no longer on the main path
+_SEARCH_SC_TIMEOUT = 18.0   # scsearch (fallback phase): off the main path
 _ENRICH_TIMEOUT = 45.0      # full extract_info: socket_timeout=20, retries=2
 # One cap for the WHOLE enrich stage. The top-N candidates are enriched in
 # parallel, so the stage lasts as long as the slowest of them: up to
@@ -29,10 +26,6 @@ _ENRICH_TIMEOUT = 45.0      # full extract_info: socket_timeout=20, retries=2
 # cap goes on with whatever metadata it has collected (often none): the
 # ranker then sees its YouTube title/channel only.
 _ENRICH_STAGE_TIMEOUT = 12.0
-# (2026-11-14) Incident 13.11 "F1 The Movie": the exact-title query (FIRST in
-# LLM#1's list) was still in flight when descriptive queries filled the pool
-# to _POOL_TARGET; the early-exit cancel threw its result away and the user
-# got a Warner Bros trailer instead of the song ("Bad As I Used To Be").
 # Grace for draining in-flight requests once the pool is full: finished
 # futures merge (even past the target), the still-pending ones are cancelled
 # after the grace. NEW requests are still not dispatched after the target
@@ -41,7 +34,7 @@ _DRAIN_GRACE = 8.0          # seconds: drain in-flight ytsearch after the pool f
 
 # Target size of the unique-candidate pool (early exit from harvesting) and the
 # shortfall threshold below which SoundCloud kicks in. Production measurement:
-# raw=212 while only 1-3 get shown — an order of magnitude overproduction;
+# raw=212 while only 1-3 get shown - an order of magnitude overproduction;
 # 48 uniques comfortably cover the filter (20).
 _POOL_TARGET = 48
 _POOL_FLOOR = 12
@@ -143,12 +136,11 @@ async def search_metadata(queries: list[str], per_query: int = 20, on_progress=N
 
     Phase order: all YouTube queries run in parallel (as_completed); once the
     unique-candidate pool reaches _POOL_TARGET no NEW extractions are started,
-    and the ones still in flight are drained with a bounded grace (_DRAIN_GRACE,
-    2026-11-14) before cancellation (early exit: we used to churn 200+ results
+    and the ones still in flight are drained with a bounded grace (_DRAIN_GRACE)
+    before cancellation (early exit: we used to churn 200+ results
     of which 1-3 get shown). SoundCloud
-    kicks in ONLY if YouTube underfilled below _POOL_FLOOR — a rare case, and it
-    was exactly a hung scsearch that produced a latency tail at the SC timeout.
-    (2026-11-27) allow_soundcloud=False turns that shortfall phase off for a
+    kicks in ONLY if YouTube underfilled below _POOL_FLOOR - a rare case.
+    allow_soundcloud=False turns that shortfall phase off for a
     caller that wants YouTube alone (the typo-rescue probe of the similar
     pipeline: one short search, no second platform).
 
@@ -164,8 +156,8 @@ async def search_metadata(queries: list[str], per_query: int = 20, on_progress=N
                 timeout=_SEARCH_TIMEOUT,
             )
         except asyncio.TimeoutError:
-            # PII: текст запроса не логируем — только длину (паттерн
-            # web/app.py "search cancelled q_len=%d")
+            # PII: the text of the query is not logged, only the length (the
+            # pattern of web/app.py "search cancelled q_len=%d")
             log.warning("ytsearch timeout q_len=%d (>%.0fs)",
                         len(q), _SEARCH_TIMEOUT)
             return []
@@ -216,7 +208,7 @@ async def search_metadata(queries: list[str], per_query: int = 20, on_progress=N
 
     # --- phase 1: YouTube, sliding window + early exit once the pool fills ---
     # A window of _WINDOW parallel extractions: don't start all 8 queries at
-    # once — feed more in only while the pool is short of the target. This
+    # once - feed more in only while the pool is short of the target. This
     # cuts both latency (no waiting on the slowest) and the number of yt-dlp
     # calls (measured overproduction: raw=212 to show 1-3).
     queue = list(queries)
@@ -247,10 +239,10 @@ async def search_metadata(queries: list[str], per_query: int = 20, on_progress=N
             if not inflight:
                 break
             if len(merged) >= _POOL_TARGET:
-                # (2026-11-14) Incident 13.11 "F1": the pool is full but
-                # requests are still in flight (the exact-title query racing
-                # faster descriptive ones). Don't drop them on the floor:
-                # drain with a bounded grace — finished futures merge as
+                # The pool is full but requests are still in flight (the
+                # exact-title query racing faster descriptive ones). Don't
+                # drop them on the floor: drain with a bounded grace -
+                # finished futures merge as
                 # usual (even past the target), the ones still pending after
                 # the grace are cancelled as before. No NEW requests are
                 # dispatched from here (early exit preserved); when nothing
@@ -318,7 +310,7 @@ async def search_metadata(queries: list[str], per_query: int = 20, on_progress=N
         if sc:
             r["fallback_url"] = sc["url"]
 
-    # 4. Remaining SoundCloud tracks (no YouTube duplicate) — standalone results.
+    # 4. Remaining SoundCloud tracks (no YouTube duplicate) - standalone results.
     for r in sc_by_key.values():
         merged.append(r)
 

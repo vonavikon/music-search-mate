@@ -1,6 +1,6 @@
 """Langfuse tracing. Off by default without keys, usage mapping, score guards.
 
-The client is injected via tracing.init(_inject=...) — no network or SDK involved.
+The client is injected via tracing.init(_inject=...) - no network or SDK involved.
 """
 import pytest
 
@@ -130,7 +130,7 @@ def test_score_feedback_guard_and_value():
     tracing.score_feedback("d" * 32, False, 2, "Track Y")
     assert fake.scores[0]["value"] == 1.0 and fake.scores[0]["data_type"] == "BOOLEAN"
     assert fake.scores[1]["value"] == 0.0
-    # legacy correlation_id format (str(user.id)) — score is not sent
+    # legacy correlation_id format (str(user.id)) - score is not sent
     tracing.score_feedback("123456789", True, 0, "old")
     tracing.score_feedback(None, True, 0, "none")
     assert len(fake.scores) == 2

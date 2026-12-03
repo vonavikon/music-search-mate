@@ -1,21 +1,22 @@
-"""Drain-grace tests for the search pool window (incident 13.11 "F1 The Movie").
+"""Drain-grace tests for the search pool window.
 
-Live case (13.11, prod): the user asked for the track from the F1 movie; LLM#1's
-FIRST query was the exact "Chris Stapleton - Bad As I Used To Be", but
+What the drain prevents: the user asks for the track from the F1 movie,
+LLM#1's FIRST query is the exact "Chris Stapleton - Bad As I Used To Be", but
 descriptive queries ("Formula 1 movie first drive crash scene soundtrack")
-filled the pool to _POOL_TARGET while the exact-title ytsearch was still in
-flight. The early-exit cancel threw its result away: the official video never
-reached the pool and the user got a Warner Bros trailer instead of the song.
+fill the pool to _POOL_TARGET while the exact-title ytsearch is still in
+flight. Without the drain the early-exit cancel throws its result away: the
+official video never reaches the pool and the user gets a Warner Bros trailer
+instead of the song.
 
-Fix (2026-11-14): once the pool is full, in-flight requests are DRAINED with a
-bounded grace (_DRAIN_GRACE) — done futures merge (even past the target),
+The drain: once the pool is full, in-flight requests are DRAINED with a
+bounded grace (_DRAIN_GRACE) - done futures merge (even past the target),
 still-pending ones are cancelled after the grace. No NEW requests are
 dispatched after the target (the early-exit latency win stands), and a full
 pool with nothing in flight adds zero waiting.
 
 The fakes replace services.search._extract_one (the sync executor seam) with
 time.sleep delays: _extract_one runs on worker threads, so the sleeps delay
-the futures WITHOUT blocking the event loop — asyncio.wait's grace timeout
+the futures WITHOUT blocking the event loop - asyncio.wait's grace timeout
 stays wall-clock accurate (an asyncio.sleep inside the sync fake would create
 a coroutine and never sleep; the loop-visible delay is what these tests need).
 """
@@ -27,7 +28,7 @@ import pytest
 
 from services import search as S
 
-_EXACT = "Chris Stapleton - Bad As I Used To Be"   # the incident's first query
+_EXACT = "Chris Stapleton - Bad As I Used To Be"   # the exact query, first in the list
 
 
 def _uniq(prefix: str, n: int) -> list[dict]:
@@ -40,7 +41,7 @@ def _uniq(prefix: str, n: int) -> list[dict]:
 def _fake_yt(plan: dict, calls: list | None = None):
     """Fake _extract_one: plan maps query -> (delay_seconds, payload).
     The payload is returned verbatim (a list of entries, or a poison object
-    for the hostile case — one_yt passes anything through untouched)."""
+    for the hostile case - one_yt passes anything through untouched)."""
 
     def fake(q, per_query):
         if calls is not None:
@@ -68,9 +69,9 @@ def _patch(monkeypatch, plan, grace: float, calls: list | None = None):
 
 @pytest.mark.asyncio
 async def test_drained_exact_query_lands_in_pool(monkeypatch):
-    """The incident replay: the exact query (first in the list) is slower than
-    the descriptive ones, the pool fills without it — but it completes within
-    _DRAIN_GRACE, so the drain merges it instead of cancelling."""
+    """The exact query (first in the list) is slower than the descriptive
+    ones, the pool fills without it, but it completes within _DRAIN_GRACE,
+    so the drain merges it instead of cancelling."""
     plan = {
         _EXACT: (0.8, _uniq("exact", 5)),
         "d1": (0.02, _uniq("d1", 25)),
@@ -93,7 +94,7 @@ async def test_drained_exact_query_lands_in_pool(monkeypatch):
 async def test_slow_exact_cancelled_after_grace(monkeypatch, caplog):
     """The exact query sleeps well past _DRAIN_GRACE -> cancelled after the
     grace (pool without it), the total wait stays ~grace (not the full sleep),
-    and the drain log carries counters only — no query text (PII pattern)."""
+    and the drain log carries counters only, no query text (PII pattern)."""
     plan = {
         _EXACT: (1.2, _uniq("exact", 5)),
         "d1": (0.02, _uniq("d1", 25)),
@@ -119,7 +120,7 @@ async def test_slow_exact_cancelled_after_grace(monkeypatch, caplog):
 @pytest.mark.asyncio
 async def test_no_dispatch_beyond_window_after_target(monkeypatch):
     """Early exit is preserved: once the pool is full (drain included), no NEW
-    query past the sliding window is ever dispatched — the drain only waits
+    query past the sliding window is ever dispatched: the drain only waits
     for what was already started."""
     calls: list[str] = []
     plan = {
@@ -143,7 +144,7 @@ async def test_no_dispatch_beyond_window_after_target(monkeypatch):
 @pytest.mark.asyncio
 async def test_full_pool_no_inflight_zero_extra_wait(monkeypatch):
     """The pool reaches the target exactly when the LAST future completes and
-    nothing is in flight: no drain wait at all — a huge grace must not add a
+    nothing is in flight: no drain wait at all - a huge grace must not add a
     single extra second of latency."""
     plan = {
         "qA": (0.02, _uniq("a", 24)),
@@ -162,7 +163,7 @@ async def test_full_pool_no_inflight_zero_extra_wait(monkeypatch):
 @pytest.mark.asyncio
 async def test_drained_future_exception_does_not_break_merge(monkeypatch):
     """one_yt swallows extractor exceptions, so a hostile future reaches the
-    drain-merge as a POISON RESULT (here: a non-iterable payload — _merge_yt
+    drain-merge as a POISON RESULT (here: a non-iterable payload - _merge_yt
     raises TypeError on it, the same try/except seam as fut.result()). The
     poison is skipped, the rest of the drain still merges, no crash."""
     poison = object()   # non-iterable: `for r in (poison or [])` raises TypeError

@@ -1,9 +1,9 @@
-"""The rank tail keeps the LLM's pick (third pass: 25.11.2026).
+"""The rank tail keeps the LLM's pick.
 
 The tail of _rank_and_decide (services/pipelines/legacy.py) re-sorts the
-pool up to three times — the reference ban, the live demotion, the sonic
-boost — and used to re-point best_index BY LIST POSITION after each sort.
-Two consequences, both measured on the tree before this pass:
+pool up to three times (the reference ban, the live demotion, the sonic
+boost) and used to re-point best_index BY LIST POSITION after each sort.
+Two consequences:
 
   - whenever a reference or a live video scored ABOVE the LLM's pick, the
     pick's old index landed on a different track ([bfan 0.85, aoff 0.80
@@ -21,18 +21,18 @@ Contract under test:
      reference steps down to the first non-reference; else a pick that is
      live steps down to the first candidate that is neither a reference nor
      live; else it keeps its own slot (a pool of nothing but live
-     recordings still delivers — the owner's escape clause);
+     recordings still delivers, an explicitly requested escape clause);
   D. the sonic boost: same key; the pick is the first candidate that is
      neither a reference nor live, falling back to the first non-reference,
      else unchanged (the boosted neighbour may take the lead);
   E. the choke-point re-sorts keep the tail's blocks: studio records, then
-     live recordings, then the reference — the reference stays last. (The
+     live recordings, then the reference: the reference stays last. (The
      artist-scope guard keeps its own invariant on top: a match of the
      scope artist outranks every non-match, live or not.)
   F. the rerank path builds untagged copies.
 
 Every test but the last runs the REAL pipeline (SimilarPipeline, once
-ThisTrackPipeline) with LLM#1, LLM#2 and YouTube faked — the style of
+ThisTrackPipeline) with LLM#1, LLM#2 and YouTube faked, the style of
 tests/test_official_preference.py. No network. The replay of a stored
 answer is covered in tests/test_search_repeat_cache.py.
 """
@@ -63,7 +63,7 @@ LIVE = ("zlive", "Crimson Sky - Horizon (Live)", "Crimson Sky")
 LIVE2 = ("zlive2", "Other Band - Song (Live)", "Other Band")
 REF = ("yref", "Porcelain", "Moby - Topic")
 REF2 = ("yref2", "Honey", "Moby - Topic")
-# one performer, a fan edit and the official upload (the live pair of 24.11)
+# one performer, a fan edit and the official upload
 FAN = ("bfan", "Two Steps From Hell - Heart of Courage (Extended Version)",
        "afrosmaximus")
 OFF = ("aoff", "Two Steps From Hell - Heart of Courage", "Two Steps From Hell")
@@ -132,7 +132,7 @@ def _tags(out):
     return {c.video_id: (c.ref_banned, c.live_demoted) for c in out.candidates}
 
 
-# ════ the three probes, as measured on the tree before this pass ════
+# ════ the three probes ════
 
 @pytest.mark.asyncio
 async def test_probe1_reference_and_live_above_the_pick(bothub_client):
@@ -153,7 +153,7 @@ async def test_probe1_reference_and_live_above_the_pick(bothub_client):
 @pytest.mark.parametrize("pick", ["zlive", "yref"])
 async def test_probe2_a_live_video_and_the_reference_only(bothub_client, pick):
     """[zlive 0.90, yref 0.95] and nothing else, whichever the LLM picked.
-    Before: order [yref, zlive], pick yref — the banned reference WAS the
+    Before: order [yref, zlive], pick yref - the banned reference WAS the
     answer (the only non-live candidate, it received the pick)."""
     out = await _search(bothub_client, [_p(LIVE, 0.90), _p(REF, 0.95)], pick,
                         reference=_MOBY)
@@ -166,7 +166,7 @@ async def test_probe3_pick_below_the_reference(bothub_client):
     """[bfan 0.85, aoff 0.80, cv3 0.70, yref 0.95], LLM best_index=1 (aoff).
     Before: right after the rank tail the pick was cv3. (The fan edit and
     the official are one performer, so the choke point's official
-    preference guard also clamps the fan edit to 0.78 — the pick is still
+    preference guard also clamps the fan edit to 0.78 - the pick is still
     the LLM's.)"""
     out = await _search(bothub_client,
                         [_p(FAN, 0.85), _p(OFF, 0.80), _p(V3, 0.70), _p(REF, 0.95)],
@@ -198,7 +198,7 @@ async def test_probe3_without_a_performer_pair(bothub_client):
 ])
 async def test_two_references_above_the_pick(bothub_client, pick, expected_pick):
     """[r1 0.95, r2 0.90, t1 0.85, t2 0.80] -> [t1, t2, r1, r2]; the pick is
-    the LLM's — unless the LLM picked a reference, which steps down to the
+    the LLM's - unless the LLM picked a reference, which steps down to the
     first non-reference."""
     out = await _search(bothub_client,
                         [_p(REF, 0.95), _p(REF2, 0.90), _p(T1, 0.85), _p(T2, 0.80)],
@@ -238,7 +238,7 @@ async def test_the_llm_picked_a_live_video(bothub_client):
 
 @pytest.mark.asyncio
 async def test_only_live_candidates_still_deliver(bothub_client, caplog):
-    """The escape clause: nothing but live recordings — no demotion runs,
+    """The escape clause: nothing but live recordings - no demotion runs,
     the live one the LLM picked still delivers."""
     with caplog.at_level(logging.INFO, logger="bot.llm_search"):
         out = await _search(bothub_client, [_p(LIVE, 0.90), _p(LIVE2, 0.80)], "zlive")
@@ -255,7 +255,7 @@ async def test_sonic_boost_neighbour_leads_reference_last_live_below_studio(
         bothub_client):
     """A getSimilar neighbour (0.75 + 0.20 = 0.95) takes the lead; the
     reference is last; the live video (0.86, above the studio record's
-    0.85) stays below the studio record — before, the boost's re-sort
+    0.85) stays below the studio record - before, the boost's re-sort
     lifted it over that record."""
     out = await _search(bothub_client,
                         [_p(REF, 0.95), _p(T2, 0.85), _p(LIVE, 0.86), _p(NB, 0.75)],
@@ -286,7 +286,7 @@ async def test_sonic_boost_a_live_neighbour_does_not_take_the_lead(bothub_client
 async def test_official_first_guard_with_a_banned_reference(bothub_client):
     """The official-first guard fires (one record, a Topic upload under a
     fan cut): the fan is clamped to 0.75 and the pick is the official, as
-    before — but the banned reference (0.95) no longer jumps to the head."""
+    before - but the banned reference (0.95) no longer jumps to the head."""
     out = await _search(bothub_client,
                         [_p(FAN, 0.85), _p(OFF_TOPIC, 0.80), _p(REF, 0.95)],
                         "bfan", reference=_MOBY)
@@ -297,8 +297,8 @@ async def test_official_first_guard_with_a_banned_reference(bothub_client):
 @pytest.mark.asyncio
 async def test_official_first_guard_reference_last_below_a_live_video(bothub_client):
     """The official-first guard fires with BOTH a banned reference and a
-    live video in the pool. Its re-sort keeps the tail's blocks — the live
-    video below the studio records, the reference the very last — although
+    live video in the pool. Its re-sort keeps the tail's blocks - the live
+    video below the studio records, the reference the very last - although
     the reference outscored the live video (0.95 over 0.70): one "demoted"
     block ordered by score would put the reference ahead of it."""
     out = await _search(bothub_client,
@@ -315,9 +315,9 @@ async def test_official_preference_guard_reference_last_below_a_live_video(
         bothub_client):
     """The official preference guard fires instead (the official upload is
     on the artist's own channel: only that guard recognises it) with a
-    banned reference and a live video in the pool: the same block order —
+    banned reference and a live video in the pool: the same block order,
     the live video below the studio records, the reference the very last.
-    The guard ordered one "demoted" block by score until 25.11: [aoff 0.80,
+    Before: the guard ordered one "demoted" block by score: [aoff 0.80,
     bfan 0.78, yref 0.95, zlive 0.70]."""
     out = await _search(bothub_client,
                         [_p(FAN, 0.85), _p(OFF, 0.80), _p(LIVE, 0.70), _p(REF, 0.95)],
@@ -332,7 +332,7 @@ async def test_official_first_hand_off_never_lands_on_a_tail_demoted_upload(
         bothub_client):
     """Every candidate IS the reference (the LLM picked a fan cut of it).
     The official-first guard clamps the fan cut under the official upload
-    and hands the demoted pick's slot to «the record's new leader» — the
+    and hands the demoted pick's slot to «the record's new leader» - the
     official upload of the reference, which the rank tail demoted. No
     non-demoted leader exists: the slot stays on the LLM's pick."""
     fan_cut = ("fcut", "Moby - Porcelain (Fan Cut)", "Fan Cuts")
@@ -365,7 +365,7 @@ async def test_artist_scope_a_live_match_follows_the_studio_matches(bothub_clien
     third choke-point re-sort). The pool: another band's track (0.70), a
     live video of the band (0.60, the LLM's pick) and a studio song of the
     band (0.55). The pick is the studio song either way (the guard follows
-    it by video_id) — but before, the guard's re-sort lifted the live video
+    it by video_id) - but before, the guard's re-sort lifted the live video
     to the head of the list: [dm1 0.60, dm2 0.55, x1 0.50]."""
     other = ("x1", "Some Other Band - Song", "Other Band")
     live_dm = ("dm1", "Depeche Mode - Enjoy the Silence (Live)", "Depeche Mode - Topic")
@@ -387,8 +387,8 @@ async def test_artist_scope_the_band_own_upload_wins_over_another_band(bothub_cl
     the scope artist outranks every non-match, live or not. The band's only
     upload in the pool is a live video (the LLM's pick); the rank tail
     hands the pick to the other band's track, and the guard gives it to
-    the band's video — as before this pass. (With a plain "demoted last"
-    key the other band's track sorted first and became the answer.)"""
+    the band's video. (With a plain "demoted last" key the other band's
+    track sorted first and became the answer.)"""
     other = ("x1", "Some Other Band - Song", "Other Band")
     live_dm = ("dm1", "Depeche Mode - Enjoy the Silence (Live)", "Depeche Mode - Topic")
     out = await _search(bothub_client, [_p(other, 0.70), _p(live_dm, 0.60)],

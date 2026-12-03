@@ -1,17 +1,13 @@
-"""Pipeline registry: intent -> SearchPipeline (pipeline refactor).
+"""Pipeline registry: intent -> SearchPipeline.
 
 search_candidates() resolves the pipeline for the extracted intent here
 after its head (LLM#1 extract, fallbacks, destructive-block and
-clarify-early checks). Stage 0 mapped every intent to one shared
-LegacyPipeline; Stage 1 gives intent="this_track" its own pipeline
-(ThisTrackPipeline) and normalizes the raw intent string before the table
-lookup — LLM#1 occasionally answers "similar_tracks" or "This Track"
-despite the prompt's closed list. Stage 2a gives intent="similar" its own
-SimilarPipeline. Stage 2b gives intent="mood" (state/activity descriptions
-without a reference) its own MoodPipeline. Stage 3 gives from_source its
-own FromSourcePipeline (with the analog chain) and surprise its own
-SurprisePipeline. Unknown intents and None still fall back to the legacy
-pipeline.
+clarify-early checks). The raw intent string is normalized before the table
+lookup - LLM#1 occasionally answers "similar_tracks" or "This Track"
+despite the prompt's closed list. this_track, similar, mood (state/activity
+descriptions without a reference), from_source (with the analog chain) and
+surprise each have their own pipeline. Unknown intents and None still fall
+back to the legacy pipeline.
 """
 from services.pipelines.base import PipelineContext, SearchPipeline
 
@@ -22,7 +18,7 @@ _PIPELINES: dict[str | None, SearchPipeline] = {}
 
 # Spelling variants LLM#1 emits for the canonical intents, mapped to
 # the registry keys. Applied after strip+lower; anything not listed passes
-# through unchanged and simply misses the table (legacy fallback).
+# through unchanged and misses the table (legacy fallback).
 _NORMALIZE: dict[str, str] = {
     "similar_tracks": "similar",
     "similar tracks": "similar",

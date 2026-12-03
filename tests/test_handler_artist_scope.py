@@ -1,18 +1,19 @@
-"""Artist-only scope, handler side (prod 14.11: «ввожу просто название группы —
-хочу только её песни, а Не то даёт другую песень ЭТОЙ ЖЕ группы»).
+"""Artist-only scope, handler side: a bare artist name as the query must
+return only that band's songs.
 
-The core (services/llm_search, another change) adds to SearchOut:
-  scope_artist: str  — non-empty = the search is scoped to ONE artist's songs;
-  target: dict       — {'artist': str|None, 'track': str|None}.
+The core (services/llm_search) adds to SearchOut:
+  scope_artist: str: non-empty = the search is scoped to ONE artist's songs;
+  target: dict: {'artist': str|None, 'track': str|None}.
 The handler must (1) persist target into the callback state, (2) keep the
-target artist out of the channel ban the "Не то" restart builds (2-3 misses on
-"Depeche Mode - Topic" must not ban Depeche Mode itself and flip the pool to
-covers/foreign artists), (3) never auto-download in artist-only mode — the
-user picks the song from the preview.
+target artist out of the channel ban the "Не то" (RU: "Not it") restart
+builds (2-3 misses on "Depeche Mode - Topic" must not ban Depeche Mode
+itself and flip the pool to covers/foreign artists), (3) never auto-download
+in artist-only mode: the user picks the song from the preview.
 
-scope_artist is attached with setattr: the tests run both before and after the
-core lands its field. Fixture/driver patterns follow tests/test_handler_anchor.py
-(MagicMock/AsyncMock over real dicts; conftest isolation applies automatically).
+scope_artist is attached with setattr, so the tests run with or without the
+field on the dataclass. Fixture/driver patterns follow
+tests/test_handler_anchor.py (MagicMock/AsyncMock over real dicts; conftest
+isolation applies automatically).
 """
 import json
 import time
@@ -29,8 +30,8 @@ UID = 123  # the house test user (test_handler.py)
 # ════ helpers (patterns lifted from tests/test_handler_anchor.py) ════
 
 def _fake_out(**kw):
-    """A SearchOut; the default is the 14.11 artist-only shape — a this_track
-    search scoped to one band with a strong best (auto-download conditions met)."""
+    """A SearchOut; the default is an artist-only this_track search scoped to
+    one band with a strong best (auto-download conditions met)."""
     defaults = {
         "intent": "this_track",
         "signals": {},
@@ -62,7 +63,7 @@ def _fake_out(**kw):
 
 def _scoped(out, artist):
     """Attach the core-contract scope_artist field; plain setattr works whether
-    or not the dataclass declares it yet (the core lands it in parallel)."""
+    or not the dataclass declares it."""
     setattr(out, "scope_artist", artist)
     return out
 
@@ -95,8 +96,9 @@ async def _run_finish(out):
 
 def _dm_store(**extra):
     """The saved callback state of an artist-only «depeche mode» search after
-    the user pressed «Не то» on every candidate (streak 3 >= 2 -> restart):
-    two songs from the band's own channels + one foreign cover."""
+    the user pressed «Не то» (RU: "Not it") on every candidate (streak 3 >= 2
+    -> restart): two songs from the band's own channels + one foreign
+    cover."""
     return {
         "candidates": [
             Candidate("dm1", "Depeche Mode - Enjoy the Silence",
@@ -115,8 +117,8 @@ def _dm_store(**extra):
 
 
 async def _run_fb_miss(store):
-    """Press «Не то» (fb:m) on rank 0 of the saved query 1 and capture the
-    restart _do_search call (the miss-streak re-search path)."""
+    """Press «Не то» (RU: "Not it", fb:m) on rank 0 of the saved query 1 and
+    capture the restart _do_search call (the miss-streak re-search path)."""
     cq = MagicMock()
     cq.data = "fb:m:1:0"
     cq.answer = AsyncMock()
@@ -166,21 +168,22 @@ async def test_save_state_persists_target():
 
 
 async def test_save_state_target_empty_dict_is_safe():
-    """this_track searches without an artist target store an empty dict — never
-    a crash, never a None that would break JSON (need_clarify stops the flow
-    before the download path; here only the state write is under test)."""
+    """this_track searches without an artist target store an empty dict:
+    never a crash, never a None that would break JSON (need_clarify stops the
+    flow before the download path; here only the state write is under
+    test)."""
     out = _fake_out(target={}, need_clarify=True, clarify_question="Какая песня?")
     context, _status, _ins, _save, _gf = await _run_finish(out)
     assert context.chat_data["q:1"]["target"] == {}
 
 
-# ════ 2. the target artist is never banned by the «Не то» restart ════
+# ════ 2. the target artist is never banned by the «Не то» (RU: "Not it") restart ════
 
 async def test_miss_streak_never_bans_target_artist():
-    """(2026-11-14) The 14.11 scenario: 3 «Не то» on «Depeche Mode - Topic» /
-    «Depeche Mode» candidates with state.target.artist='Depeche Mode' — the
-    restart's excluded_artists must NOT contain 'depeche mode' (the band
-    banning itself pushes the pool into covers/foreign artists)."""
+    """Three «Не то» presses on «Depeche Mode - Topic» / «Depeche Mode»
+    candidates with state.target.artist='Depeche Mode': the restart's
+    excluded_artists must NOT contain 'depeche mode' (the band banning
+    itself pushes the pool into covers/foreign artists)."""
     mock_do = await _run_fb_miss(_dm_store())
     mock_do.assert_awaited_once()
     excluded = mock_do.await_args.kwargs["excluded_artists"]
@@ -191,15 +194,15 @@ async def test_miss_streak_never_bans_target_artist():
 
 async def test_miss_streak_still_bans_foreign_cover():
     """The mixed scenario: 2 rejected DM songs + 1 rejected cover of another
-    channel — only the cover's channel gets banned."""
+    channel: only the cover's channel gets banned."""
     mock_do = await _run_fb_miss(_dm_store())
     excluded = mock_do.await_args.kwargs["excluded_artists"]
     assert excluded == {_ref_key("Acoustic Covers")}
 
 
 async def test_protection_falls_back_to_scope_artist_key():
-    """Legacy states saved before the 'target' key may only carry
-    'scope_artist' — the protection must work from that fallback too."""
+    """A state without the 'target' key may only carry 'scope_artist': the
+    protection must work from that fallback too."""
     store = _dm_store()
     del store["target"]
     store["scope_artist"] = "Depeche Mode"
@@ -210,8 +213,8 @@ async def test_protection_falls_back_to_scope_artist_key():
 
 
 async def test_this_track_regression_bans_still_work():
-    """Regression: an ordinary this_track search (target.track set, no target
-    artist) keeps the old behavior — every rejected channel is banned."""
+    """An ordinary this_track search (target.track set, no target artist):
+    every rejected channel is banned."""
     store = _dm_store(target={"artist": None, "track": "Enjoy the Silence"})
     mock_do = await _run_fb_miss(store)
     excluded = mock_do.await_args.kwargs["excluded_artists"]
@@ -219,8 +222,8 @@ async def test_this_track_regression_bans_still_work():
 
 
 async def test_old_state_without_target_does_not_crash():
-    """Hostile: an old-format state with neither 'target' nor 'scope_artist' —
-    no crash, previous behavior (all rejected channels banned)."""
+    """Hostile: a state with neither 'target' nor 'scope_artist': no crash,
+    all rejected channels banned."""
     store = _dm_store()
     del store["target"]
     mock_do = await _run_fb_miss(store)
@@ -247,7 +250,7 @@ async def test_artist_scope_disables_auto_and_shows_preview():
     callbacks = [b.callback_data for row in kwargs["reply_markup"].inline_keyboard
                  for b in row]
     assert any(cb.startswith("pk:1:") for cb in callbacks), "no song pick buttons"
-    # every DM song of the pool is offered (the incident's ask: her songs)
+    # every DM song of the pool is offered
     assert "Enjoy the Silence" in text and "Personal Jesus" in text
     # the core's intro is passed through as the head line, nothing new added
     assert "Ищу: песни Depeche Mode." in text
@@ -256,8 +259,8 @@ async def test_artist_scope_disables_auto_and_shows_preview():
 
 
 async def test_no_scope_keeps_auto():
-    """scope_artist absent or '' — the previous behavior: the same conditions
-    record auto_download=True (the download path itself is out of scope here;
+    """scope_artist absent or '': the same conditions record
+    auto_download=True (the download path itself is out of scope here;
     need_clarify stops the flow right after the decision is persisted)."""
     for out in (_fake_out(need_clarify=True, clarify_question="Какая песня?"),
                 _scoped(_fake_out(need_clarify=True,

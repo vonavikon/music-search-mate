@@ -1,16 +1,16 @@
-"""Official-first guard judged against the wanted performer (2026-11-26).
+"""Official-first guard judged against the wanted performer.
 
-Prod, 25.11 11:48 MSK: «Emotional Oranges - West Coast Love» on the site
-delivered «Emotional Oranges» by Release (another song, channel «Release -
-Topic»). The confident-match shortcut had picked the right upload at 1.00;
-the official-first guard then (a) grouped the Release video into the record
-of «Emotional Oranges - West Coast Love» (its two tokens are a strict subset
-of the larger title — the subset rule meant «the track minus the artist
-credit», but here the smaller side was the credit alone), (b) took the only
-Topic channel of that group — Release's — for «the official upload»,
-(c) demoted every West Coast Love upload under it (the artist's own plain
-channel is no official evidence on the shortcut path) and handed the pick
-to it.
+The wrong result this prevents: «Emotional Oranges - West Coast Love» on the
+site delivers «Emotional Oranges» by Release (another song, channel «Release -
+Topic»). The confident-match shortcut has picked the right upload at 1.00;
+judged without the wanted performer, the guard then (a) groups the Release
+video into the record of «Emotional Oranges - West Coast Love» (its two
+tokens are a strict subset of the larger title - the subset rule means
+«the track minus the artist credit», but here the smaller side is the credit
+alone), (b) takes the only Topic channel of that group, Release's, for
+«the official upload», (c) demotes every West Coast Love upload under it
+(the artist's own plain channel is no official evidence on the shortcut
+path) and hands the pick to it.
 
 Conventions as in tests/test_music_quality_guards.py: chat_json mocked with
 side_effect, search_metadata patched; the enrich step goes through the real
@@ -62,8 +62,8 @@ def _rank(scored, best_index=0):
     }
 
 
-# The prod pool, as the site saw it on 25.11: the real upload on the
-# artist's own plain channel, fan uploads, and the other song by Release.
+# The pool: the real upload on the artist's own plain channel, fan uploads,
+# and the other song by Release.
 _WCL = "Emotional Oranges - West Coast Love"
 _POOL = [
     _c("PaSON7HvFao", _WCL + " (Audio)", "Emotional Oranges", 215, 7_125_885),
@@ -85,9 +85,9 @@ def _same(a, b):
 
 
 def test_artist_credit_alone_is_another_record():
-    """The incident pair: «Emotional Oranges» (the song by Release) is NOT
-    the record of «Emotional Oranges - West Coast Love», although its
-    tokens are a 2-token strict subset of the larger title."""
+    """An artist credit alone is another record: «Emotional Oranges» (the song
+    by Release) is NOT the record of «Emotional Oranges - West Coast Love»,
+    although its tokens are a 2-token strict subset of the larger title."""
     assert not _same("Emotional Oranges", _WCL + " (Audio)")
     assert not _same(_WCL + " (Audio)", "Emotional Oranges")   # symmetric
 
@@ -99,7 +99,7 @@ def test_track_without_the_credit_is_the_same_record():
 
 
 def test_ost_source_bracket_still_groups_the_f1_pair():
-    """F1 incident B: the fan cut and the official are one record."""
+    """The F1 pair: the fan cut and the official are one record."""
     assert _same("Sonny Hayes - Lose My Mind",
                  "Lose My Mind (feat. Doja Cat) (From F1® The Movie)")
 
@@ -133,7 +133,7 @@ def test_artists_own_plain_channel_is_official():
 
 
 def test_without_a_wanted_performer_the_old_rule_holds():
-    """No wanted performer (other intents): the verdict is the old one —
+    """No wanted performer (other intents): the verdict is the old one:
     any Topic/VEVO channel is official evidence."""
     from services.llm_search import Candidate, _is_official_upload
     other = Candidate("GMnSKIz6TQ4", "Emotional Oranges", "Release - Topic", 200, 10)
@@ -160,9 +160,9 @@ def test_wanted_performer_only_for_this_track():
 # ---------- end to end ----------
 
 async def test_west_coast_love_shortcut_pick_survives_the_guard(bothub_client, caplog):
-    """The prod sequence: the shortcut picks the real upload at 1.00, the
-    guard leaves it alone — before the fix every West Coast Love upload was
-    demoted under the Release video and the pick went to it."""
+    """The sequence: the shortcut picks the real upload at 1.00, the guard
+    leaves it alone. Without the wanted performer every West Coast Love
+    upload is demoted under the Release video and the pick goes to it."""
     with patch.object(bothub_client, "chat_json") as mock_chat:
         mock_chat.side_effect = [_extract("Emotional Oranges", "West Coast Love",
                                           ["Emotional Oranges West Coast Love"])]
@@ -199,7 +199,7 @@ async def test_other_performers_topic_upload_does_not_take_the_pick(bothub_clien
 
 async def test_wanted_performers_topic_upload_still_beats_a_fan_cut(bothub_client):
     """this_track through the LLM rank: the fan cut above the wanted
-    artist's Topic upload is demoted below it, as before (F1 incident B)."""
+    artist's Topic upload is demoted below it, as before."""
     entries = [
         _c("fan1", "Sonny Hayes - Lose My Mind", "F4STR", 230, 900000),
         _c("off1", "Lose My Mind (feat. Doja Cat) (From F1® The Movie)",

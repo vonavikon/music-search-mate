@@ -25,7 +25,7 @@
                         weapons, violence, self-harm, extremism) are cut here
                         and by a regex prefilter before the LLM
         ↓
-[youtube search]        yt-dlp runs the queries in parallel, ~20 raw candidates
+[youtube search]        yt-dlp runs three queries at a time, up to about 48 raw candidates
         ↓
 [filter + enrich]       dedup and cleanup; Last.fm tags, iTunes metadata and album artwork
         ↓
@@ -44,12 +44,14 @@
 - **反馈循环。** 点一下"未命中"会记住被否决的候选并给出下一个；后续搜索会排除你已经拒绝过的内容。
 - **经得起花招的审核。** 请求文本在任何检查之前先做规范化：NFKC，加上拉丁与西里尔同形字符的双向折叠，所以混淆拼写和提示词注入都钻不过空子。
 
+网页版的录屏讲解：[how-it-works.mp4](https://github.com/vonavikon/music-search-mate-web/blob/main/docs/how-it-works.mp4)。
+
 ## 功能
 
 - **按描述搜索：** 一首具体的歌、"类似 X 的东西"、或者"电影/游戏/广告里的那首歌"；由 LLM 判断意图，并把查询改写成适合搜索的形式。
 - **按链接下载：** 从白名单内的主机（YouTube、SoundCloud、Bandcamp、VK）下载音频或视频（之所以用白名单，是因为放开任意 URL 会把这个容器变成一个 SSRF 代理）。视频画质通过按钮选择，从 240p 到 1440p，经由一条从原生 mp4 到合并回退的编解码器级联。
 - **2 GB 文件：** 上传走自托管的本地 Bot API 服务器；没有它，标准的 Telegram 云端 API 会把文件限制在 50 MB。
-- **带标签的音频：** 以文件形式发送，写入规范的艺术家/标题/专辑标签和内嵌专辑封面（有 iTunes 封面就用，否则以视频缩略图兜底）。下载路径优先选择 m4a 里的原生 AAC，尽可能不重编码直接 remux，实在不行回退到 mp3 320k。
+- **带标签的音频：** 以文件形式发送，写入规范的艺术家/标题/专辑标签和内嵌专辑封面（有 iTunes 封面就用，否则以视频缩略图兜底）。下载路径取 yt-dlp 选出的最佳音频流，转成最高质量的 m4a（本来就是 AAC 的直接 remux），回退方案是 mp3 320k。
 - **曲目卡片：** 封面、规范艺术家、简短简介、"命中 / 未命中"按钮。
 - **曲目小知识：** 💡 按钮通过 Perplexity sonar 获取一条有网络依据的曲目小知识，缓存 30 天；重复点击不再计入限额。
 - **录音室优先：** live 和演唱会版本排在录音室版本之后；只有不存在录音室版本时 live 才会排到最前。
@@ -66,7 +68,7 @@
 - **瞬间重复响应：** 对同一个已回答过的干净查询，缓存直接回放，约 0.1 秒且零模型调用；每次回放仍执行个人去重与“录音室优先”守护。
 - **卡片上的正确艺术家：** 当视频标题用影视名掩盖表演者（“Fight Club - This Is Your Life”）时，卡片通过 Last.fm 显示真正的艺术家（The Dust Brothers）。
 - **提示注入防护：** 已知的操纵话术（"忽略之前的指令" 及其俄语变体、借 "不对：" 重启通道夹带的尝试）在第一次 LLM 调用之前就被切断，攻击不消耗任何模型调用；另有预过滤器拦截伪装成找歌的破坏性"怎么做"类请求。敌对输入测试（提示提取、变形规避、注入）包含在测试套件中。
-- **本地化：** 错误、状态、按钮以及 LLM 提出的澄清式问题都有 RU/EN 两种语言；用 /lang 切换。
+- **本地化：** 错误、按钮和开场状态有 RU/EN 两种语言；部分搜索阶段和澄清式问题只有俄语；用 /lang 切换。
 - **限额按次数计、不按流量：** 每用户每小时 20 次请求；每天 200 次搜索、200 次链接下载、30 个视频、100 次音频发送和 2 条小知识（缓存命中不计入），另有面向所有用户的全局每日预算。这些是代码里的默认值；实际部署可以通过环境变量设成自己的数值。
 - **命令：** `/start`、`/help`、`/new`（从头开始一次新搜索）、`/lang`（RU 或 EN）和 `/donate`（Telegram Stars）都在菜单里；`/stats` 不在菜单里，只回应所有者（`BOT_OWNER_ID`）。
 - **会保存什么：** 搜索文本和 "命中 / 未命中" 的点击保留 180 天（`DATA_RETENTION_DAYS`），之后由每日清理删除；曲目小知识缓存 30 天。
@@ -75,13 +77,13 @@
 
 ## 网站
 
-同一个引擎还支撑着一个公开网站 [musicsearchmate.pro](https://musicsearchmate.pro)（`web/` 里的 FastAPI 应用）。搜索会返回曲目卡片，曲目在固定于页面底部的播放器里完整播放，带标签的完整文件可以下载（默认每个 IP 每天 30 次，`WEB_DOWNLOAD_DAILY_LIMIT`）。界面有俄语和英语。把 SoundCloud、Bandcamp 或 VK 的曲目链接粘进搜索框，同样会打开卡片。卡片可以通过链接 `/t/<videoId>` 分享，在即时通讯软件里会显示曲目预览。搜索默认限制为每位访客每小时三次。
+同一个引擎还支撑着一个公开网站 [musicsearchmate.pro](https://musicsearchmate.pro)（一个 FastAPI 应用，放在配套仓库里）。搜索会返回曲目卡片，曲目在固定于页面底部的播放器里完整播放，带标签的完整文件可以下载（默认每个 IP 每天 30 次，`WEB_DOWNLOAD_DAILY_LIMIT`）。界面有俄语和英语。把 SoundCloud、Bandcamp 或 VK 的曲目链接粘进搜索框，同样会打开卡片。卡片可以通过链接 `/t/<videoId>` 分享，在即时通讯软件里会显示曲目预览。搜索默认限制为每位访客每小时三次。
 
 网站有自己的公开仓库 [music-search-mate-web](https://github.com/vonavikon/music-search-mate-web)，代码和测试都在里面。本仓库里放的是机器人和共享引擎。
 
 ## 从源码安装
 
-你需要 Python 3.12+ 和一个从 @BotFather 领取的机器人 token。本项目没有发布为软件包，只能从源码运行。所有 LLM 调用都走你自己的 OpenAI 兼容网关、用你自己的密钥；可选层（Last.fm、Langfuse）用的也是你自己的密钥。
+你需要 Python 3.12+、PATH 里可用的 ffmpeg 和 deno（yt-dlp 需要 deno 来通过 YouTube 的 JS 挑战），以及一个从 @BotFather 领取的机器人 token。本项目没有发布为软件包，只能从源码运行。所有 LLM 调用都走你自己的 OpenAI 兼容网关、用你自己的密钥；可选层（Last.fm、Langfuse）用的也是你自己的密钥。
 
 ```bash
 python -m venv .venv
@@ -97,11 +99,12 @@ cp .env.example .env
 - `BOTHUB_API_KEY` + `BOTHUB_BASE`：任意 OpenAI 兼容网关。一个模型负责提取与排序（`LLM_MODEL`），另一个负责有网络依据的小知识（`LLM_MODEL_SONAR`，留空则禁用小知识层）。`LLM_MODEL_PIPELINES` 可以按意图（this_track / similar / mood / from_source / surprise）指定另一个聊天模型；提取始终使用 `LLM_MODEL`，因为意图要在它回答之后才存在。
 - `LASTFM_API_KEY`：可选；没有它，Last.fm 层会被静默跳过。
 - `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` / `LANGFUSE_HOST`：可选追踪；没有密钥时追踪关闭。
-- `TG_API_ID` / `TG_API_HASH` / `LOCAL_BOT_API_URL`：可选的本地 Bot API 服务器，用于最大 2 GB 的文件（你在 my.telegram.org 申请的自有应用凭据）。没有它就适用 50 MB 的云端限制。首次把机器人切到本地服务器时，需要对 api.telegram.org 调用一次 `logOut`，否则更新会一直发往云端。
+- `TG_API_ID` / `TG_API_HASH` / `LOCAL_BOT_API_URL`：可选的本地 Bot API 服务器，用于最大 2 GB 的文件（你在 my.telegram.org 申请的自有应用凭据）。没有它就适用 50 MB 的云端限制。首次把机器人切到本地服务器时，需要对 api.telegram.org 调用一次 `logOut`，否则更新会一直发往云端。视频下载还受 `VIDEO_MAX_FILESIZE` 限制（默认 `50M`）；要下载大视频，把它设为 `2000M`。
 
-测试覆盖机器人和引擎（网站在它的仓库里有自己的测试套件），全部离线跑在 mock 上，不需要网络。除了单元测试套件，私有仓库里还有一个实况验收运行器（`scripts/acceptance_run.py`），在真实的 YouTube、Last.fm 和模型上重放脚本场景，其中包括一组敌对请求（提示注入、同形字符和插入空格的规避手法）。
+测试覆盖机器人和引擎（网站在它的仓库里有自己的测试套件），全部离线跑在 mock 上，不需要网络。测试套件里包含一组敌对输入（提示注入、同形字符和插入空格的规避手法）。
 
 ```bash
+.venv/bin/pip install -r requirements-dev.txt
 .venv/bin/python -m pytest -q
 ```
 
@@ -142,11 +145,6 @@ services/
                               bot's cards, bios and facts through it
   observability.py            circuit breaker for upstreams, PII redaction in logs
   tracing.py                  optional Langfuse tracing, one trace per search
-web/
-  app.py                      FastAPI site musicsearchmate.pro: search (JSON and SSE),
-                              audio stream of the track, file download, share pages, limits, events
-  pipeline.py                 the site's wrapper over the same engine (services/): card
-                              metadata and the refine pool
 config.py                     env config: models, limits, allowlists, retention
 tests/                        offline tests with mocks for the bot and the
                               engine; pytest

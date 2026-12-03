@@ -12,7 +12,7 @@ class _InlineExecutor(concurrent.futures.ThreadPoolExecutor):
     (run_in_executor). Which worker thread gets there first, and whether a
     still-pending thread runs its mock before the test asserts, is wall-clock
     luck: on a loaded CI runner the call counter landed anywhere in 2..4 while
-    this test asserted exactly _WINDOW (CI run 43236361531: assert 2 == 3).
+    this test asserted exactly _WINDOW.
     Running extractions inline freezes the interleaving: every window task
     completes inside its first loop step, before the harvester loop resumes.
     Subclasses ThreadPoolExecutor only because set_default_executor enforces
@@ -106,7 +106,7 @@ async def test_search_metadata_sc_only():
 
 @pytest.mark.asyncio
 async def test_search_metadata_sc_failure_graceful():
-    """SoundCloud fails — only YouTube results, no crash."""
+    """SoundCloud fails: only YouTube results, no crash."""
     yt_results = [{"video_id": "abc", "title": "Song", "uploader": "Artist", "duration": 200, "view_count": 1000}]
 
     with patch("services.search._extract_one", return_value=yt_results):
@@ -253,7 +253,7 @@ async def test_early_exit_pool_target(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_sc_fallback_when_yt_thin(monkeypatch):
-    """YT fell short of _POOL_FLOOR — SoundCloud kicks in, solo candidates included in the output."""
+    """YT fell short of _POOL_FLOOR: SoundCloud kicks in, solo candidates included in the output."""
     from services import search as S
 
     def fake_yt(q, per_query):
@@ -277,7 +277,7 @@ async def test_sc_fallback_when_yt_thin(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_no_soundcloud_when_the_caller_opts_out(monkeypatch):
-    """(2026-11-27) allow_soundcloud=False: the same thin YouTube pool, and
+    """allow_soundcloud=False: the same thin YouTube pool, and
     the shortfall phase stays off. The typo-rescue probe asks YouTube alone:
     a short pool is its normal case, not a reason to wake SoundCloud."""
     from services import search as S

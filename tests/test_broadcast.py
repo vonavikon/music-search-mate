@@ -1,4 +1,4 @@
-"""Nov 2026 release announcement: texts, the bc: language toggle, sender dry-run."""
+"""Release announcement: texts, the bc: language toggle, sender dry-run."""
 import os
 import sqlite3
 import subprocess

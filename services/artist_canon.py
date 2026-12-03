@@ -1,9 +1,9 @@
 """Soundtrack-artist canonization: replace a film/series title that the
 YouTube title-split planted into the artist slot with the REAL performer.
 
-Product case (live 12.11): titles like "Fight Club - This Is Your Life" or
+Product case: titles like "Fight Club - This Is Your Life" or
 "Fight Club - Where Is My Mind?" are split by services/metadata.py into
-artist="Fight Club" + track="This Is Your Life" / "Where Is My Mind?" — the
+artist="Fight Club" + track="This Is Your Life" / "Where Is My Mind?" - the
 card then shows the MOVIE as the artist while the real performers are
 The Dust Brothers ("This Is Your Life") and Pixies ("Where Is My Mind?").
 canonize_artist() recognizes motion-picture leftovers in the artist slot (a
@@ -13,13 +13,13 @@ of the result whose title tokens best overlap the track tokens. "" when the
 artist already looks like a person/band or nothing improves; never raises.
 
 The gate is deliberately one-sided: a PLAUSIBLE name (1-4 words, no digits,
-no film markers) is never checked against Last.fm — no extra load on every
-card. The flagship bare case ("Fight Club" — no marker, plausible word count)
+no film markers) is never checked against Last.fm - no extra load on every
+card. The flagship bare case ("Fight Club" - no marker, plausible word count)
 is covered by FILM_TITLE_ARTISTS: a curated seed of well-known film/series
 titles that show up as split-artists on soundtrack uploads. A seeded title
 skips the plausible-performer fast path and goes straight to the Last.fm step
 (zero network for everything not in the seed). An unseeded obscure film title
-without markers still stays as-is — cheap heuristics cannot tell it from a
+without markers still stays as-is - cheap heuristics cannot tell it from a
 band name.
 """
 import logging
@@ -52,13 +52,13 @@ def _tokens(s: str) -> set[str]:
 
 
 # Well-known film/series titles that the YouTube title-split plants into the
-# artist slot on soundtrack uploads — BARE, without any OST marker and with a
+# artist slot on soundtrack uploads - BARE, without any OST marker and with a
 # plausible word count ("Fight Club - This Is Your Life"). Curated seed: a
 # match skips the plausible-performer fast path and goes straight to the
-# Last.fm step; extend when a live case appears. Stored normalized via _norm
+# Last.fm step; extend when a real example appears. Stored normalized via _norm
 # (casefold, punctuation out), so the lookup is one dict hit, zero network
 # for everything else. NOTE: entries are still gated by the Last.fm
-# artist-inequality check — a band genuinely named "Joker" is not renamed.
+# artist-inequality check - a band genuinely named "Joker" is not renamed.
 _FILM_TITLE_SEED = (
     # EN
     "fight club", "the matrix", "interstellar", "blade runner", "blade runner 2049",
@@ -76,7 +76,7 @@ FILM_TITLE_ARTISTS = frozenset(_norm(t) for t in _FILM_TITLE_SEED)
 
 def _looks_like_performer(artist: str) -> bool:
     """Plausible person/band: 1-4 words, no digits, no film markers. Such an
-    artist is trusted as-is — no Last.fm call (the canonization must not add
+    artist is trusted as-is - no Last.fm call (the canonization must not add
     load to every card, only to the suspicious ones)."""
     words = artist.split()
     return (1 <= len(words) <= 4
@@ -107,13 +107,13 @@ async def canonize_artist(artist: str, track: str, metadata_svc) -> str:
     known_film = _norm(artist) in FILM_TITLE_ARTISTS
     if known_film:
         # seeded bare film title ("Fight Club", "Кин-дза-дза"): plausible-word-
-        # count but a known movie — skip the performer fast path, ask Last.fm
+        # count but a known movie - skip the performer fast path, ask Last.fm
         _log.info("canonize: %r is a seeded film title, asking last.fm", artist)
     elif _looks_like_performer(artist):
         _log.debug("canonize: %r looks like a real performer, no lookup", artist)
         return ""
     elif not _looks_like_film(artist):
-        # neither film-like nor performer-like ("U2", a 6-word label) — nothing
+        # neither film-like nor performer-like ("U2", a 6-word label) - nothing
         # cheap says the artist is wrong; don't spend a Last.fm call
         _log.debug("canonize: %r carries no motion-picture evidence, no lookup", artist)
         return ""

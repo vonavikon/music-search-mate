@@ -2,9 +2,8 @@
 rule (RU: "no three tracks by one artist"), enforced in code before
 ranking.
 
-Extracted from MoodPipeline (which introduced it, prod m1: 4/5 slots one
-artist) so the similar pipeline enforces the same guarantee (acceptance
-rerun s3: the «песня как Nights in White Satin» query, RU for "a song
+Extracted from MoodPipeline so the similar pipeline enforces the same
+guarantee (the «песня как Nights in White Satin» query, RU for "a song
 like Nights in White Satin", returned four Jethro Tull
 tracks in the top-5). One implementation, two callers: mood.py keeps a
 delegating MoodPipeline.diversity_guard (same signature, log label
@@ -12,29 +11,29 @@ delegating MoodPipeline.diversity_guard (same signature, log label
 "similar").
 
 The guard is DETERMINISTIC and order-preserving: it reads the filter's
-raw ordering (non-noise by views first) and never reorders anything —
+raw ordering (non-noise by views first) and never reorders anything -
 rank-time signals (the similar [neighbor?] marker, LLM#2 scores) all come
 after it. Keyed by canonical ARTIST, not channel, so one artist cannot
 fill the slots under two upload channels.
 
-SAME-RECORD INVARIANT (live F3, 2026-11-05: the «музыка для бега» query,
+SAME-RECORD INVARIANT (the «музыка для бега» query,
 RU for "music for running", served
 Hilary Duff «Come Clean» four times in one card under three different
-diversity keys): candidates that are the same RECORD — the same song,
-however the uploader ordered, decorated or re-uploaded the title — must
+diversity keys): candidates that are the same RECORD - the same song,
+however the uploader ordered, decorated or re-uploaded the title - must
 share one diversity outcome: a same-record group keeps only its best 1
 candidate. An artist bucket keeps 2, because two DIFFERENT songs by one
 artist are legitimate neighbours while two copies of one song are not.
 Enforced in two passes: (1) same-record collapse groups the top window by
 its cleaned, order-insensitive title key (equal token sets, or a >=
-2-token subset — 'come clean' is 'hilary duff come clean' minus the
+2-token subset - 'come clean' is 'hilary duff come clean' minus the
 artist credit); (2) artist crowding on the survivors, the original
 keep-2 rule. artist_key validates the title split (a reversed 'Come
 Clean - Hilary Duff' split, a mirrored split, a username-like artist
 side) and degrades to the channel, then to a title-hash bucket, so a bad
 pool entry cannot smuggle one record into three different buckets.
 
-normalized_title_key(title) is the exported record identity — the bot's
+normalized_title_key(title) is the exported record identity - the bot's
 miss chain (bot/handler.py) reuses it so a miss never moves to rank+1
 when that is the same song again.
 """
@@ -47,20 +46,19 @@ _log = logging.getLogger("bot.llm_search")
 
 # 3+ same-ARTIST candidates among the top-6 trigger the guard; each
 # crowded artist keeps only this many candidates (the best by the
-# filter's raw ordering — the list is already sorted non-noise/views
+# filter's raw ordering - the list is already sorted non-noise/views
 # first). A same-record group (the exact same song) keeps 1, not 2.
 DIVERSITY_WINDOW = 6
 DIVERSITY_TRIGGER = 3
 DIVERSITY_KEEP = 2
 DIVERSITY_KEEP_RECORD = 1
 
-# The "Artist - Track" split (same dash characters as before the hardening).
+# The "Artist - Track" split.
 _SPLIT_RE = re.compile(r"^(.+?)\s+[-–—]\s+(.+)$")
 
 # A single-token key that looks like a username/channel handle rather than
 # an artist name: a letter+digit mix ("agnusia89", "fan2010") or a long
-# random-ish run with no spaces. Live F3 keyed one Come Clean copy as
-# {agnusia89} — a channel, not an artist.
+# random-ish run with no spaces.
 _JUNK_HANDLE_MIN_LEN = 12
 _LETTER_DIGIT_MIX = re.compile(r"[a-z]\d|\d[a-z]")
 
@@ -76,8 +74,8 @@ def normalized_title_key(title: str) -> str:
     """Order-insensitive, junk-stripped identity of a title: YouTube junk
     (bracket groups, "official video" phrases, 4k/hd tokens, "- Topic")
     removed via fuzzy.clean_title, then the remaining tokens sorted. Any
-    two uploads of the same record — "Hilary Duff - Come Clean (Official
-    Video) [HD]", "Come Clean - Hilary Duff (Official Music Video) 4K" —
+    two uploads of the same record - "Hilary Duff - Come Clean (Official
+    Video) [HD]", "Come Clean - Hilary Duff (Official Music Video) 4K" -
     produce the SAME key ("clean come duff hilary"), whatever the word
     order or decoration. Exported for the miss chain in bot/handler.py:
     rank+1 with the same key is the same song, not the next candidate."""
@@ -106,8 +104,8 @@ def _is_junk_handle(tokens: frozenset) -> bool:
 def _valid_artist_side(artist_raw: str, track_raw: str,
                        artist_tokens: frozenset, track_tokens: frozenset,
                        channel_raw: str, channel_tokens: frozenset) -> bool:
-    """Title-split validation (live F3): the LEFT side of the dash may key
-    the artist bucket only when it plausibly IS the artist —
+    """Title-split validation: the LEFT side of the dash may key
+    the artist bucket only when it plausibly IS the artist -
       - not a mirrored split (artist side == track side token set: junk);
       - at least one artist token of length >= 3 (drops "a - Song" splits);
       - not a username-like single word ("agnusia89 - Come Clean");
@@ -130,20 +128,20 @@ def _valid_artist_side(artist_raw: str, track_raw: str,
 def artist_key(candidate: dict) -> tuple[str, frozenset]:
     """Canonical diversity key of a candidate as a (kind, token-set) pair:
 
-      ("artist", tokens) — the artist parsed from a VALIDATED "Artist -
+      ("artist", tokens) - the artist parsed from a VALIDATED "Artist -
       Track" title split, falling back to the channel minus the YouTube
       Music "- Topic" suffix;
-      ("title", tokens) — the title-hash bucket, the last resort when the
+      ("title", tokens) - the title-hash bucket, the last resort when the
       split fails validation and the channel is a junk handle: the key is
       the cleaned full-title token set, so every copy of the same record
       lands in ONE bucket.
 
     Keyed by ARTIST, not channel, so one artist cannot fill the slots
-    under two upload channels (prod m1: 4/5 slots under two channel
+    under two upload channels (4/5 slots under two channel
     names). Honest limits: an "artistvevo" channel key does not collapse
     with the title-parsed "artist" (the title split is the primary signal
     and tag-pool queries always carry it), and a reversed split on a
-    junk-handle channel keeps its left side as the artist key — in both
+    junk-handle channel keeps its left side as the artist key - in both
     cases the guard's same-record pass still collapses the copies by
     title."""
     from services import fuzzy
@@ -165,13 +163,13 @@ def artist_key(candidate: dict) -> tuple[str, frozenset]:
     if channel_tokens and not _is_junk_handle(channel_tokens):
         return "artist", channel_tokens
 
-    # Fallback 2: the title-hash bucket — same record, one bucket.
+    # Fallback 2: the title-hash bucket - same record, one bucket.
     return "title", _title_tokens(title)
 
 
 def _same_record(a: frozenset, b: frozenset) -> bool:
     """Two cleaned-title token sets identify the same record when EQUAL,
-    or when the smaller side (>= 2 tokens — one-word titles are too
+    or when the smaller side (>= 2 tokens - one-word titles are too
     ambiguous to subset-match) is a strict subset of the larger:
     'come clean' is 'hilary duff come clean' minus the artist credit, and
     a reordered or reversed upload cleans to the same set either way.
@@ -186,7 +184,7 @@ def _same_record(a: frozenset, b: frozenset) -> bool:
 
 def _same_record_collapse(filtered: list, enriched: list,
                           label: str) -> tuple[list, list]:
-    """Guard pass 1 (live F3): group the top-DIVERSITY_WINDOW candidates
+    """Guard pass 1: group the top-DIVERSITY_WINDOW candidates
     by record identity (union-find over the _same_record relation) and,
     for every group of DIVERSITY_TRIGGER+ copies, keep only the best
     DIVERSITY_KEEP_RECORD candidate across the WHOLE pool (beyond-window
@@ -253,9 +251,9 @@ def _artist_crowding(filtered: list, enriched: list,
 
     If the top-DIVERSITY_WINDOW filtered candidates hold DIVERSITY_TRIGGER+
     with the same canonical artist key (the (kind, token-set) from
-    artist_key), that bucket keeps only its best candidates —
+    artist_key), that bucket keeps only its best candidates -
     DIVERSITY_KEEP for artist buckets, DIVERSITY_KEEP_RECORD for
-    title-hash buckets (the exact same song) — and the rest drop from the
+    title-hash buckets (the exact same song) - and the rest drop from the
     whole pool, `enriched` included."""
     counts: dict[tuple[str, frozenset], int] = {}
     for c in filtered[:DIVERSITY_WINDOW]:
@@ -300,9 +298,9 @@ def artist_diversity_guard(filtered: list, enriched: list,
     """The «не три трека одного исполнителя» rule (RU: "no three tracks by
     one artist") plus same-record collapse, enforced in code.
 
-    Pass 1 (same-record, live F3): 3+ of the top window that are the same
-    RECORD — equal or >= 2-token-subset cleaned title keys, i.e. the same
-    song under any title ordering, decoration or channel — keep only the
+    Pass 1 (same-record): 3+ of the top window that are the same
+    RECORD - equal or >= 2-token-subset cleaned title keys, i.e. the same
+    song under any title ordering, decoration or channel - keep only the
     best 1.
 
     Pass 2 (artist crowding): 3+ of the top window with the same canonical

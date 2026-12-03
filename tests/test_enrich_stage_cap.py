@@ -1,11 +1,11 @@
-"""Общий потолок времени на проверку кандидатов (_ENRICH_STAGE_TIMEOUT в
-services/search.py, волна 35).
+"""Total time cap on the candidate enrichment stage (_ENRICH_STAGE_TIMEOUT in
+services/search.py).
 
-Проверяет поведение, добавленное потолком:
-  - один медленный кандидат не держит стадию дольше потолка;
-  - кандидат, срезанный посередине, сохраняет уже собранное;
-  - ошибка одного кандидата не роняет стадию;
-  - срабатывание потолка попадает в журнал (только счётчики, без id).
+Behavior the cap adds:
+  - one slow candidate does not hold the stage longer than the cap;
+  - a candidate cut off midway keeps what was already gathered;
+  - an error of one candidate does not fail the stage;
+  - a cap hit goes to the log (counts only, no ids).
 """
 import asyncio
 import logging
@@ -125,7 +125,7 @@ class _HangingLastFm:
 @pytest.mark.asyncio
 async def test_enrich_stage_outer_cancel_stops_children():
     """Cancelling the search itself (client left the stream) stops the
-    per-candidate tasks too: same contract asyncio.gather gave before."""
+    per-candidate tasks too: the same contract as asyncio.gather."""
     from unittest.mock import patch
     meta = _HangingLastFm()
     with patch("services.search._extract_info_no_dl", return_value={"artist": "A", "track": "T"}):

@@ -1,4 +1,4 @@
-"""Tests for the ThisTrackPipeline (Stage 1 of the pipeline refactor).
+"""Tests for the ThisTrackPipeline.
 
 Contract under test:
   - confident-match shortcut: a concrete target + a decisive fuzzy best
@@ -8,7 +8,7 @@ Contract under test:
     different-track runner-up is within AMBIGUITY_GAP (ambiguity -> LLM#2);
   - a noise-flagged best (tribute cover) never short-cuts -> LLM#2;
   - duplicate uploads of the SAME track (same track_key) never count as a
-    runner-up — the same dedup logic is_ambiguous uses;
+    runner-up: the same dedup logic is_ambiguous uses;
   - artist recovery from the track string: an artist-less target whose
     track string IS the whole query («Deoche mode») recovers the artist from
     the best candidate's channel and fires the same shortcut path (noise
@@ -19,16 +19,16 @@ Contract under test:
     superlative marker resolves the concrete track via sonar BEFORE query
     expansion; the sonar question asks for the fact the marker names
     (debut / last / most famous); a sonar miss or a disabled layer keeps
-    the old behavior;
-  - superlative FACT-CHECK (bake-off t4): when LLM#1 already filled
-    target.track, the marker still fires — exactly one sonar call either
-    way; sonar agreeing changes nothing, sonar's confident DIFFERENT track
-    wins (corrected target + leading query + log line), a sonar miss keeps
-    the LLM fill (logged);
+    the flow without the resolve;
+  - superlative FACT-CHECK: when LLM#1 already filled target.track, the
+    marker still fires, exactly one sonar call either way; sonar agreeing
+    changes nothing, sonar's confident DIFFERENT track wins (corrected
+    target + leading query + log line), a sonar miss keeps the LLM fill
+    (logged);
   - route() normalization: variant spellings reach the right pipeline;
-  - yt-suggest query normalization (B3): canonical spellings from YouTube's
+  - yt-suggest query normalization: canonical spellings from YouTube's
     search-suggest join the pool right after the primary query (one suggest
-    call on "{artist} {track}", similarity-gated, top-2, fail-soft — a
+    call on "{artist} {track}", similarity-gated, top-2, fail-soft: a
     down/raising/slow suggest layer never changes the search behavior).
 
 Mocking follows tests/test_llm_search.py: chat_json patched on the
@@ -57,7 +57,7 @@ pytestmark = pytest.mark.usefixtures("no_ytdlp_network")
 # ════ helpers ════
 
 def _extract_json(intent="this_track", target=None, queries=None):
-    """LLM#1 extract — a fake parsed dict (this_track flavor)."""
+    """LLM#1 extract - a fake parsed dict (this_track flavor)."""
     return {
         "intro": "Looking for that exact track...",
         "intent": intent,
@@ -70,7 +70,7 @@ def _extract_json(intent="this_track", target=None, queries=None):
 
 
 def _rank_json(best_index=0, confidence="high"):
-    """LLM#2 rank — a fake parsed dict over the canned Depeche Mode ids."""
+    """LLM#2 rank - a fake parsed dict over the canned Depeche Mode ids."""
     return {
         "ranked": [
             {"video_id": "dm1", "score": 0.90, "rationale": "The original studio cut."},
@@ -153,7 +153,7 @@ _DM_TARGET = {"artist": "Depeche Mode", "track": "Enjoy the Silence"}
 @pytest.mark.asyncio
 async def test_shortcut_skips_llm2(bothub_client, monkeypatch):
     """Decisive fuzzy match (0.95 vs 0.30, different tracks): LLM#2 is never
-    called, the SearchOut is built directly — correct best, high confidence,
+    called, the SearchOut is built directly - correct best, high confidence,
     the fuzzy score carried into Candidate.score, match fields set."""
     _fuzzy_pair_by_title(monkeypatch, {
         "Depeche Mode - Enjoy the Silence": 0.95,
@@ -184,7 +184,7 @@ async def test_shortcut_skips_llm2(bothub_client, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_no_shortcut_below_threshold(bothub_client, monkeypatch):
-    """Best fuzzy score 0.75 < FUZZY_SHORTCUT_MIN: the normal legacy path —
+    """Best fuzzy score 0.75 < FUZZY_SHORTCUT_MIN: the normal legacy path -
     LLM#2 ranks, its scores and verdict land in the SearchOut."""
     assert FUZZY_SHORTCUT_MIN == 0.80  # the tuned threshold, pinned
     _fuzzy_pair_by_title(monkeypatch, {
@@ -238,7 +238,7 @@ async def test_ambiguous_near_duplicates_still_rank(bothub_client, monkeypatch):
 async def test_same_track_duplicates_do_not_block_shortcut(bothub_client, monkeypatch):
     """Duplicate uploads of the SAME track (same track_key: the official
     suffix is cleaned by track_key) with near-equal fuzzy scores 0.90/0.88:
-    duplicates are confidence, not ambiguity — the shortcut still fires."""
+    duplicates are confidence, not ambiguity - the shortcut still fires."""
     entries = [
         {"video_id": "dm1", "title": "Enjoy the Silence",
          "channel": "Depeche Mode - Topic", "duration": 254, "views": 10**6},
@@ -263,7 +263,7 @@ async def test_same_track_duplicates_do_not_block_shortcut(bothub_client, monkey
 @pytest.mark.asyncio
 async def test_noisy_best_falls_through_to_rank(bothub_client, monkeypatch):
     """Noise guard: a tribute-band cover is the only high-fuzzy candidate in
-    the pool (is_noise=True from the "(Cover)" title) — the shortcut must
+    the pool (is_noise=True from the "(Cover)" title) - the shortcut must
     NOT deliver it as the original with confidence high; both LLM calls run
     (LLM#1 extract + LLM#2 rank) and the rank scores land in the output."""
     entries = [
@@ -294,7 +294,7 @@ async def test_noisy_best_falls_through_to_rank(bothub_client, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_shortcut_tags_trace(bothub_client, monkeypatch):
-    """Observability: the shortcut firing is visible in the trace — the
+    """Observability: the shortcut firing is visible in the trace - the
     "shortcut" tag lands next to the intent tag set by the search head."""
     _fuzzy_pair_by_title(monkeypatch, {
         "Depeche Mode - Enjoy the Silence": 0.95,
@@ -314,7 +314,7 @@ async def test_shortcut_tags_trace(bothub_client, monkeypatch):
 @pytest.mark.asyncio
 async def test_no_shortcut_no_trace_tag(bothub_client, monkeypatch):
     """Observability: a search that falls through to LLM#2 (best under the
-    threshold) never gets the "shortcut" tag — the tag marks the shortcut
+    threshold) never gets the "shortcut" tag - the tag marks the shortcut
     path only."""
     _fuzzy_pair_by_title(monkeypatch, {
         "Depeche Mode - Enjoy the Silence": 0.75,
@@ -378,7 +378,7 @@ async def test_artist_recovery_canned_scores_verdict_cleaned(bothub_client, monk
     """Canned pair scores (the repo's fuzzy-patch pattern): a decisive best
     (0.95 vs 0.30, different artists) with the real artist gate satisfied
     by the channel ("Depeche Mode" vs "Deoche mode" = 0.87) fires the SAME
-    shortcut path — one LLM call, high confidence, and the verdict drops
+    shortcut path - one LLM call, high confidence, and the verdict drops
     the junk bracket plus the leading artist run from the title."""
     _fuzzy_pair_by_title(monkeypatch, {
         "Depeche Mode - Enjoy the Silence (Official Video)": 0.95,
@@ -409,7 +409,7 @@ async def test_artist_recovery_canned_scores_verdict_cleaned(bothub_client, monk
 async def test_artist_recovery_noise_guard_still_applies(bothub_client, monkeypatch):
     """The recovery inherits the noise guard: a cover-titled best on the
     right channel (is_noise from the "(Cover)" title) must not be delivered
-    with shortcut confidence — both LLM calls run and the rank scores land."""
+    with shortcut confidence - both LLM calls run and the rank scores land."""
     _fuzzy_pair_by_title(monkeypatch, {"Enjoy the Silence (Cover)": 0.98})
     extract = _extract_json(target={"artist": None, "track": "Deoche mode"},
                             queries=["Deoche mode"])
@@ -440,7 +440,7 @@ async def test_artist_recovery_noise_guard_still_applies(bothub_client, monkeypa
 async def test_artist_recovery_blocked_by_different_artist_runner_up(bothub_client, monkeypatch):
     """Two DIFFERENT artists near-equally matching the garbled string
     (0.90 vs 0.86, gap < AMBIGUITY_GAP): the recovery cannot tell which
-    artist the string means — ambiguity goes to LLM#2 exactly like the
+    artist the string means - ambiguity goes to LLM#2 exactly like the
     confident-match shortcut's gap rule."""
     _fuzzy_pair_by_title(monkeypatch, {
         "Depeche Mode - Enjoy the Silence": 0.90,
@@ -468,7 +468,7 @@ async def test_artist_recovery_blocked_by_different_artist_runner_up(bothub_clie
 async def test_artist_recovery_not_tried_when_artist_present(bothub_client, monkeypatch, caplog):
     """The recovery pass is strictly for the artist-less gap: with
     target.artist set and a weak fuzzy best, neither shortcut fires (two LLM
-    calls) and no recovery log line appears — the artist-present flow is
+    calls) and no recovery log line appears - the artist-present flow is
     unchanged."""
     import logging as _logging
     _fuzzy_pair_by_title(monkeypatch, {
@@ -491,9 +491,10 @@ async def test_artist_recovery_not_tried_when_artist_present(bothub_client, monk
 
 @pytest.mark.asyncio
 async def test_superlative_resolves_concrete_track(bothub_client):
-    """Artist-only target + "самый первый" -> one sonar question resolves the
-    concrete track BEFORE query expansion: it leads the search phrases and
-    fills target.track (the rank/match stages target the concrete track)."""
+    """Artist-only target + "самый первый" (RU: "the very first") -> one sonar
+    question resolves the concrete track BEFORE query expansion: it leads the
+    search phrases and fills target.track (the rank/match stages target the
+    concrete track)."""
     bothub_client._sonar_model = "sonar"  # the layer is enabled
     extract = _extract_json(target={"artist": "Depeche Mode", "track": None},
                             queries=["Depeche Mode early songs"])
@@ -537,7 +538,7 @@ async def test_superlative_debut_marker_asks_debut_question(bothub_client):
 
 @pytest.mark.asyncio
 async def test_superlative_last_marker_asks_last_question(bothub_client):
-    """"последний" markers ask for the LATEST release, not the debut."""
+    """"последний" (RU: "last") markers ask for the LATEST release, not the debut."""
     q = await _sonar_question_for(bothub_client, "последний сингл депеш мод")
     assert q == ("Какой последний сингл/трек у артиста Depeche Mode? "
                  "Пользователь просит: последний сингл депеш мод")
@@ -545,7 +546,7 @@ async def test_superlative_last_marker_asks_last_question(bothub_client):
 
 @pytest.mark.asyncio
 async def test_superlative_most_famous_marker_asks_hit_question(bothub_client):
-    """"самая известная" markers ask for the best-known song, not the debut."""
+    """"самая известная" (RU: "most famous") markers ask for the best-known song, not the debut."""
     q = await _sonar_question_for(bothub_client, "самая известная песня депеш мод")
     assert q == ("Какая самая известная/популярная песня у артиста Depeche Mode? "
                  "Пользователь просит: самая известная песня депеш мод")
@@ -584,7 +585,7 @@ async def test_superlative_sonar_miss_unchanged(bothub_client):
 
 @pytest.mark.asyncio
 async def test_superlative_sonar_disabled_no_call(bothub_client):
-    """The layer is off (empty sonar model): not a single sonar call — the
+    """The layer is off (empty sonar model): not a single sonar call - the
     gate mirrors the from_source branch exactly."""
     assert not bothub_client.sonar_enabled
     extract = _extract_json(target={"artist": "Depeche Mode", "track": None},
@@ -611,7 +612,7 @@ async def test_superlative_sonar_disabled_no_call(bothub_client):
 
 @pytest.mark.asyncio
 async def test_no_superlative_no_sonar_even_with_artist_only(bothub_client):
-    """Artist-only target WITHOUT a superlative marker: no sonar call — the
+    """Artist-only target WITHOUT a superlative marker: no sonar call - the
     fact-resolve is strictly for discography-fact phrasings."""
     bothub_client._sonar_model = "sonar"
     extract = _extract_json(target={"artist": "Depeche Mode", "track": None},
@@ -631,13 +632,12 @@ async def test_no_superlative_no_sonar_even_with_artist_only(bothub_client):
     assert "sonar-ground" not in captured["gens"]
 
 
-# ════ 2b. superlative fact-check of the LLM's own track fill (bake-off t4) ════
+# ════ 2b. superlative fact-check of the LLM's own track fill ════
 
 async def _run_superlative_factcheck(bothub_client, sonar_answer):
     """Runs a superlative this_track search whose LLM#1 extract ALREADY
-    filled target.track (the t4 shape: the marker fires, the fill is not
-    trusted blindly). Returns (captured, out); the sonar spy answers with
-    sonar_answer."""
+    filled target.track (the marker fires, the fill is not trusted blindly).
+    Returns (captured, out); the sonar spy answers with sonar_answer."""
     bothub_client._sonar_model = "sonar"  # the layer is enabled
     extract = _extract_json(target={"artist": "Depeche Mode",
                                     "track": "Just Can't Get Enough"},
@@ -665,8 +665,8 @@ async def _run_superlative_factcheck(bothub_client, sonar_answer):
 
 @pytest.mark.asyncio
 async def test_superlative_llm_fill_sonar_agrees_no_correction(bothub_client, caplog):
-    """t4: the marker fires even though LLM#1 filled target.track — exactly
-    one sonar call is made either way. Sonar returns the SAME track: no
+    """The marker fires even though LLM#1 filled target.track: exactly one
+    sonar call is made either way. Sonar returns the SAME track: no
     correction, the LLM fill, its queries and the target stay untouched."""
     import logging as _logging
     with caplog.at_level(_logging.INFO, logger="bot.llm_search"):
@@ -687,9 +687,9 @@ async def test_superlative_llm_fill_sonar_agrees_no_correction(bothub_client, ca
 
 @pytest.mark.asyncio
 async def test_superlative_llm_fill_sonar_corrects(bothub_client, caplog):
-    """t4: sonar answers a confident DIFFERENT track — sonar wins: the
-    target, the leading discovery query and the log line all carry the
-    corrected track."""
+    """Sonar answers a confident DIFFERENT track: sonar wins, the target, the
+    leading discovery query and the log line all carry the corrected
+    track."""
     import logging as _logging
     with caplog.at_level(_logging.INFO, logger="bot.llm_search"):
         captured, out = await _run_superlative_factcheck(
@@ -701,7 +701,7 @@ async def test_superlative_llm_fill_sonar_corrects(bothub_client, caplog):
     assert out.target["track"] == "Dreaming of Me"
     assert captured["queries"][0] == "Depeche Mode - Dreaming of Me"
     # the correction log names both tracks (repr quote style varies with
-    # apostrophes in the strings — assert the parts, not the exact quoting)
+    # apostrophes in the strings - assert the parts, not the exact quoting)
     assert "superlative: llm" in caplog.text
     assert "corrected by sonar" in caplog.text
     assert "Just Can't Get Enough" in caplog.text
@@ -710,9 +710,9 @@ async def test_superlative_llm_fill_sonar_corrects(bothub_client, caplog):
 
 @pytest.mark.asyncio
 async def test_superlative_llm_fill_sonar_miss_keeps_fill(bothub_client, caplog):
-    """t4: sonar misses (sure=false, no track) — the LLM's own track fill was
-    named in the query, so it stays: target and queries unchanged, the miss
-    is logged."""
+    """Sonar misses (sure=false, no track): the LLM's own track fill was named
+    in the query, so it stays; target and queries unchanged, the miss is
+    logged."""
     import logging as _logging
     with caplog.at_level(_logging.INFO, logger="bot.llm_search"):
         captured, out = await _run_superlative_factcheck(
@@ -730,13 +730,13 @@ async def test_superlative_llm_fill_sonar_miss_keeps_fill(bothub_client, caplog)
 def test_route_normalizes_intent_variants():
     """Variant spellings map to the right pipeline; unknown intents and None
     keep the legacy fallback; each canonical key serves ONE shared instance."""
-    assert route("Similar").name == "similar"   # Stage 2a: own pipeline
+    assert route("Similar").name == "similar"   # own pipeline
     assert route("similar_tracks") is route("similar")
     assert route("This Track").name == "this_track"
     assert isinstance(route("This Track"), ThisTrackPipeline)
     assert route("this_track") is route("  THISTRACK ")
-    assert route("From Source").name == "from_source"  # Stage 3: own pipeline
-    # unknown and None -> the shared legacy key ("mood" is Stage 2b's own)
+    assert route("From Source").name == "from_source"  # own pipeline
+    # unknown and None -> the shared legacy key ("mood" has its own pipeline)
     assert route("totally_unknown").name == "legacy"
     assert route(None) is route("totally_unknown")
     assert isinstance(route(None), LegacyPipeline)
@@ -755,7 +755,7 @@ def test_route_this_track_pipeline_is_stateless():
 @pytest.mark.asyncio
 async def test_raw_intent_variant_reaches_this_track_pipeline(bothub_client, monkeypatch):
     """End to end: LLM#1 answered intent='This Track' (a variant spelling);
-    route() normalizes it and the this_track pipeline serves the query —
+    route() normalizes it and the this_track pipeline serves the query -
     the shortcut fires on a confident match (one LLM call total)."""
     _fuzzy_pair_by_title(monkeypatch, {
         "Depeche Mode - Enjoy the Silence": 0.95,
@@ -773,13 +773,13 @@ async def test_raw_intent_variant_reaches_this_track_pipeline(bothub_client, mon
     assert out.candidates[out.best_index].video_id == "dm1"
 
 
-# ════ 4. yt-suggest query normalization (B3) ════
+# ════ 4. yt-suggest query normalization ════
 
 def _suggest_returning(suggestions, log=None):
     """Patches services.suggest.yt_suggest with a canned list; records every
     query it was asked. The pipeline resolves the module lazily per call, so
     the module-attribute patch takes effect (the conftest autouse fixture
-    already cut the real HTTP — this replaces the whole helper)."""
+    already cut the real HTTP - this replaces the whole helper)."""
     asked = []
 
     async def fake(query, timeout=4.0):
@@ -798,12 +798,12 @@ def _suggest_raising(exc):
 
 @pytest.mark.asyncio
 async def test_suggest_widens_pool_recovery_shortcut_fires(bothub_client, caplog):
-    """B3 prod shape: «Deoche mode» extracts target {artist: None, track:
+    """Prod shape: «Deoche mode» extracts target {artist: None, track:
     "Deoche mode"} and suggest returns the canonical «depeche mode». The
     canonical spelling joins the pool right after the primary query (pool
     WIDER than the LLM's own queries), the wiring logs the normalization,
     and the artist-recovery shortcut fires on the candidates the canonical
-    query surfaces — LLM#2 never called."""
+    query surfaces: LLM#2 is never called."""
     import logging as _logging
     extract = _extract_json(target={"artist": None, "track": "Deoche mode"},
                             queries=["Deoche mode"])
@@ -846,7 +846,7 @@ async def test_suggest_widens_pool_recovery_shortcut_fires(bothub_client, caplog
 async def test_suggest_asks_artist_track_concatenation(bothub_client):
     """A full target asks for f"{artist} {track}" exactly once; an
     already-canonical answer (the top suggestion IS the raw query) adds
-    nothing — the pool is the primary plus the usual recall expansion only."""
+    nothing - the pool is the primary plus the usual recall expansion only."""
     suggest_patch, asked = _suggest_returning(["depeche mode enjoy the silence"])
     captured = {}
     with suggest_patch:
@@ -871,7 +871,7 @@ async def test_suggest_asks_artist_track_concatenation(bothub_client):
 @pytest.mark.asyncio
 async def test_suggest_unrelated_suggestions_not_added(bothub_client):
     """Gate: suggestions that don't near-match the raw query (similarity <
-    0.6) are popular-query noise, not re-spellings — the pool stays exactly
+    0.6) are popular-query noise, not re-spellings - the pool stays exactly
     the LLM's own queries."""
     suggest_patch, _ = _suggest_returning(
         ["rick astley never gonna give you up", "smells like teen spirit"])
@@ -893,7 +893,7 @@ async def test_suggest_unrelated_suggestions_not_added(bothub_client):
 
 @pytest.mark.asyncio
 async def test_suggest_empty_adds_nothing(bothub_client, monkeypatch):
-    """Suggest down/empty ([] — the conftest offline default shape): the
+    """Suggest down/empty ([] - the conftest offline default shape): the
     wiring is a no-op, the confident-match shortcut path is unchanged."""
     _fuzzy_pair_by_title(monkeypatch, {
         "Depeche Mode - Enjoy the Silence": 0.95,
@@ -919,7 +919,7 @@ async def test_suggest_empty_adds_nothing(bothub_client, monkeypatch):
 @pytest.mark.asyncio
 async def test_suggest_raising_never_breaks_search(bothub_client, monkeypatch):
     """Fail-soft end to end: a suggest layer that RAISES (worse than a
-    timeout) changes nothing — the confident-match shortcut still fires and
+    timeout) changes nothing - the confident-match shortcut still fires and
     the pool is the usual expansion."""
     _fuzzy_pair_by_title(monkeypatch, {
         "Depeche Mode - Enjoy the Silence": 0.95,
@@ -942,13 +942,13 @@ async def test_suggest_raising_never_breaks_search(bothub_client, monkeypatch):
     assert captured["queries"][0] == "depeche mode enjoy the silence"
 
 
-# ════ wave2 w3: the shortcut verdict describes the DELIVERED upload ════
+# ════ 5. the shortcut verdict describes the DELIVERED upload ════
 
 @pytest.mark.asyncio
 async def test_shortcut_verdict_from_delivered_upload(bothub_client, monkeypatch):
     """The target names a remix, the shortcut matched the PLAIN official
-    upload (judge w3 PARTIAL): the verdict must describe what was actually
-    delivered, not the LLM target's version wording."""
+    upload: the verdict must describe what was actually delivered, not the
+    LLM target's version wording."""
     _fuzzy_pair_by_title(monkeypatch, {
         "Franz Ferdinand - Take Me Out": 0.95,
         "Franz Ferdinand - The Dark of the Matinée": 0.30,

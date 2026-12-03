@@ -1,33 +1,33 @@
-"""Featured-artist novelty tests (QA x2): the MusicBrainz member-of-hit-band
+"""Featured-artist novelty tests: the MusicBrainz member-of-hit-band
 probe in the surprise pipeline's verifier pass also covers the artists
 FEATURED in the candidate title.
 
-The live case (QA-simulation 2026-11-06, case x2 — seeded Deep Purple +
+The wrong result these tests prevent (seeded Deep Purple +
 Depeche Mode hits): the member-of filter cut the solo records of Dave Gahan
-and Martin L. Gore, but "Goldfrapp - Ocean Feat. Dave Gahan" was delivered —
+and Martin L. Gore, but "Goldfrapp - Ocean Feat. Dave Gahan" was delivered:
 the exclusion key looked at the CHANNEL (GoldfrappTV) and nothing checked
-the feat credit in the title. The fix extracts the featured names
+the feat credit in the title. The verifier extracts the featured names
 (feat./ft./featuring/×, case-insensitive, bracket junk cut) and runs them
 through the same member probe: same drop mechanism, same log format plus a
 source note ("featured in title"), same per-run MusicBrainz budget and
 verdict memo (one artist is never asked twice in a run, feat names included).
 
 Self-contained module in the pattern of tests/test_surprise_b5_member.py
-(inline BothubClient, route patched directly, no conftest fixture requests —
+(inline BothubClient, route patched directly, no conftest fixture requests;
 see test_surprise_f5_f8.py for the pytest 9.2.0 fixture-attachment
 rationale). The _FakeStore / _MetaSvcBands / _run helpers are that module's,
 trimmed to what these tests need.
 
 Covered:
-  - (a) the x2 case: feat member -> dropped with the member log line naming
-    the FEATURED artist, the next candidate in pick order delivers;
+  - (a) a feat member -> dropped with the member log line naming the
+    FEATURED artist, the next candidate in pick order delivers;
   - (b) a feat artist with no hit-band ties -> the candidate delivers;
   - (c) "ft. Alpha & Bravo": every name is checked, the first proven member
     (Bravo) drops the candidate;
   - (d) budget: artist + feat probes over 4 candidates never push the
     MusicBrainz call count past _MB_CALL_BUDGET;
-  - (e) a title WITHOUT a feat marker behaves exactly as before: the exact
-    pre-fix MB call sequence, nothing extra;
+  - (e) a title WITHOUT a feat marker: the exact MusicBrainz call sequence
+    of a run with no feat credit, nothing extra;
   - the per-run memo: the same feat artist on two candidates costs ONE
     lookup;
   - the _feat_artists parser itself (markers, junk cuts, multi-names).
@@ -59,7 +59,7 @@ def _fake_bothub():
 
 
 def _extract_json(intent="surprise", queries=None, intro="Ищу незнакомое..."):
-    """LLM#1 extract — a fake parsed dict (same shape as
+    """LLM#1 extract - a fake parsed dict (same shape as
     test_surprise_b5_member._extract_json)."""
     return {
         "intro": intro,
@@ -169,11 +169,11 @@ def _band_calls(svc):
     return [a for tag, a in svc.calls if tag == "bands"]
 
 
-# ════ (a) the x2 case: a feat member drops the candidate ════
+# ════ (a) a feat member drops the candidate ════
 
 @pytest.mark.asyncio
 async def test_feat_member_of_hit_band_drops_candidate(caplog):
-    """(a) The x2 case: 'Goldfrapp - Ocean Feat. Dave Gahan (Official
+    """(a) 'Goldfrapp - Ocean Feat. Dave Gahan (Official
     Video)' after Depeche Mode hits. The channel (GoldfrappTV) is clean and
     the title-parsed artist Goldfrapp has no hit ties, but the feat credit
     is not clean: the probe fires for the artist first, then for the
@@ -226,7 +226,7 @@ async def test_feat_artist_without_hit_ties_delivers(caplog):
 @pytest.mark.asyncio
 async def test_multiple_feat_names_checked_until_member(caplog):
     """(c) 'Anthem ft. Alpha & Bravo': both names are extracted and probed
-    in order; the FIRST proven member (Bravo) drops the candidate — Alpha
+    in order; the FIRST proven member (Bravo) drops the candidate - Alpha
     is checked and cleared on the way."""
     store = _FakeStore(hit_artists=["Depeche Mode"])
     svc = _MetaSvcBands(
@@ -254,7 +254,7 @@ async def test_multiple_feat_names_checked_until_member(caplog):
 async def test_feat_checks_share_the_mb_call_budget():
     """(d) Budget: artist + feat probes over 4 passing candidates would ask
     MusicBrainz 8 times; the shared per-run budget caps the run at
-    _MB_CALL_BUDGET (6) — the 4th candidate enters the shortlist unchecked
+    _MB_CALL_BUDGET (6) - the 4th candidate enters the shortlist unchecked
     (fail-soft by budget), and no name is ever asked twice."""
     from services.pipelines.surprise import _MB_CALL_BUDGET
 
@@ -279,14 +279,14 @@ async def test_feat_checks_share_the_mb_call_budget():
     assert len(out.candidates) == 1  # the run still delivered
 
 
-# ════ (e) no feat marker: byte-for-byte the old MB traffic ════
+# ════ (e) no feat marker: byte-for-byte the MB traffic without feat checks ════
 
 @pytest.mark.asyncio
 async def test_no_feat_title_exact_old_mb_calls(caplog):
-    """(e) A title WITHOUT a feat marker behaves exactly as before the fix:
-    the exact pre-fix MusicBrainz call sequence (the title-parsed artists
-    alone, in pick order — the configured bands entry for Dave Gahan proves
-    nothing but the title was asked), no member drop, no feat log."""
+    """(e) A title WITHOUT a feat marker gets no feat check: exactly the
+    title-parsed artists are asked, in pick order (the configured bands
+    entry for Dave Gahan proves nothing but the title was asked), no member
+    drop, no feat log."""
     store = _FakeStore(hit_artists=["Depeche Mode"])
     svc = _MetaSvcBands(neighbors={"Depeche Mode": ["Goldfrapp", "Molchat Doma"]},
                         bands={"Dave Gahan": {"Depeche Mode"}})
@@ -312,7 +312,7 @@ async def test_no_feat_title_exact_old_mb_calls(caplog):
 @pytest.mark.asyncio
 async def test_same_feat_artist_costs_one_lookup():
     """Memo: the same featured artist on TWO candidates triggers ONE
-    MusicBrainz lookup — the second candidate reuses the per-run verdict
+    MusicBrainz lookup - the second candidate reuses the per-run verdict
     and drops by the memo, and the next clean candidate delivers."""
     store = _FakeStore(hit_artists=["Depeche Mode"])
     svc = _MetaSvcBands(neighbors={"Depeche Mode": ["Goldfrapp", "Molchat Doma"]},
@@ -339,7 +339,7 @@ def test_feat_artists_parser():
     opening), junk cuts (brackets, a next dash part, pipes), multi-name
     splits, and the silent skip of garbage."""
     from services.pipelines.surprise import _feat_artists
-    # the x2 title: bracket junk after the name is cut
+    # the title of case (a): bracket junk after the name is cut
     assert _feat_artists("Ocean Feat. Dave Gahan (Official Video)") == ["Dave Gahan"]
     assert _feat_artists("Goldfrapp - Ocean Feat. Dave Gahan") == ["Dave Gahan"]
     # marker variants, case-insensitive, optional dot, bracketed credit

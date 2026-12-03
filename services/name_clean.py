@@ -1,14 +1,13 @@
 """Channel-name cleaning for artist lookups and cache keys.
 
-Backport of the web wave-18 channel fix: the channel «Deep Purple Official»
-went to Last.fm verbatim -> an artist.getinfo miss -> cards without bio,
-album or year. Channel-title litter («- Topic», «- Official», «Official»,
-«VEVO», «(Official)», «(Official Video)», any case) is stripped BEFORE any
-metadata lookup or cache key is built (bot/handler feeds resolve() and the
-meta_cache keys with the cleaned name).
+A channel like «Deep Purple Official» sent to Last.fm verbatim misses in
+artist.getinfo and leaves cards without bio, album or year. Channel-title
+litter («- Topic», «- Official», «Official», «VEVO», «(Official)»,
+«(Official Video)», any case) is stripped BEFORE any metadata lookup or
+cache key is built (bot/handler feeds resolve() and the meta_cache keys
+with the cleaned name).
 
-Case-preserving: the display name survives, only the channel litter goes
-(same contract as the web-study _clean_channel tests).
+Case-preserving: the display name survives, only the channel litter goes.
 """
 import re
 
@@ -42,14 +41,14 @@ def clean_channel_name(name: str) -> str:
 
 
 # ---------- bio disambiguation boilerplate (Last.fm wiki opener) ----------
-# Real shapes observed in the production caches (12.11, Nirvana):
-#   RU: «На Last.fm отслеживается несколько исполнителей с именем "Nirvana".
-#        Вот шесть из них, перечисленные в порядке известности:\n\n1) Nirvana...»
+# Real shapes observed in the production caches. The block is TWO sentences
+# flowing into a numbered list:
+#   RU: «На Last.fm отслеживается несколько исполнителей с именем "Nirvana".»
+#       «Вот шесть из них, перечисленные в порядке известности:\n\n1) Nirvana...»
 #   EN: "There are multiple artists tracked as \"Nirvana\" on Last.fm.
 #        Following are six, listed in order of prominence:\n\n1) Nirvana..."
-# The block is TWO sentences flowing into a numbered list. A surgical
-# sentence cut leaves fragments («Вот шесть из них...» survived the first
-# fix); the reliable anchor is the first numbered item.
+# A surgical sentence cut leaves fragments; the reliable anchor is the first
+# numbered item.
 import re as _re
 
 _DISAMBIG_MARK_RE = _re.compile(
@@ -86,7 +85,8 @@ def strip_bio_disambiguation(bio: str) -> str:
     # Shape 2: a single boilerplate sentence, no list
     sent = _SENT_END_RE.search(b, mark.end())
     rest = b[sent.end():].lstrip() if sent else ""
-    # an intro-to-list tail may still lead («Вот шесть из них...:»)
+    # an intro-to-list tail may still lead («Вот шесть из них...:», "here are
+    # six of them...:")
     for _ in range(2):
         tail = _INTRO_TAIL_RE.match(rest)
         if not tail:

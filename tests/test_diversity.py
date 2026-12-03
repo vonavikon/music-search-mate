@@ -1,10 +1,10 @@
-"""Tests for the shared diversity guard's same-record hardening (live F3,
-2026-11-05: «музыка для бега» served Hilary Duff «Come Clean» four times
-in one card under three different diversity keys).
+"""Tests for the shared diversity guard's same-record hardening (the wrong
+result it prevents: «музыка для бега» served Hilary Duff «Come Clean» four
+times in one card under three different diversity keys).
 
 Contract under test (services/pipelines/_diversity.py):
   - normalized_title_key: the order-insensitive, junk-stripped record
-    identity — the exported helper for the handler's miss chain (rank+1
+    identity, the exported helper for the handler's miss chain (rank+1
     with the same key is the same song, not a new candidate);
   - artist_key validation chain: a valid "Artist - Track" split -> artist
     bucket; a REVERSED split (the channel names the right side) -> the
@@ -12,14 +12,15 @@ Contract under test (services/pipelines/_diversity.py):
     -> the title-hash bucket, so every copy of one record shares a key;
   - the guard: 3+ copies of the SAME RECORD in the top window keep the
     best 1 (any buckets the copies landed in); artist buckets still keep
-    2 — two DIFFERENT songs by one artist are legitimate neighbours;
-  - the exact live shape: the official upload, a reversed split and an
+    2: two DIFFERENT songs by one artist are legitimate neighbours;
+  - the exact failing shape: the official upload, a reversed split and an
     agnusia89 re-upload of Come Clean plus one other artist -> the card
     keeps ONE Come Clean and the other artist.
 
 The keep-2 artist semantics for the mood/similar callers stay covered by
 the existing tests (test_mood_pipeline.py section 4,
-test_similar_pipeline.py section 4); this file pins the F3 hardening.
+test_similar_pipeline.py section 4); this file pins the same-record
+hardening.
 """
 import logging
 
@@ -47,7 +48,7 @@ def test_normalized_title_key_order_insensitive_and_junk_stripped():
     reversed_ = normalized_title_key("Come Clean - Hilary Duff (Official Music Video) 4K")
     assert official == reversed_ == "clean come duff hilary"
     # the bare track title (auto-generated "- Topic" uploads) is its own
-    # key — a strict subset of the full one, matched by the guard, not here
+    # key - a strict subset of the full one, matched by the guard, not here
     assert normalized_title_key("Come Clean") == "clean come"
     # a different song by the same artist never collides
     assert normalized_title_key("Hilary Duff - Fly") == "duff fly hilary"
@@ -67,7 +68,7 @@ def test_artist_key_valid_split_artist_bucket():
 def test_artist_key_reversed_split_caught_via_channel():
     """'Come Clean - Hilary Duff (...)' on a Hilary Duff channel: the
     channel clearly names the RIGHT side of the dash, so the reversed
-    split is rejected and the channel (minus '- Topic') keys the bucket —
+    split is rejected and the channel (minus '- Topic') keys the bucket -
     the copy collapses with the official upload instead of spawning a
     bogus {come clean} artist."""
     assert artist_key(_cand("v1", "Come Clean - Hilary Duff (Official Music Video) 4K",
@@ -75,7 +76,7 @@ def test_artist_key_reversed_split_caught_via_channel():
 
 
 def test_artist_key_junk_channel_falls_back_to_title_hash():
-    """The F3 fallback chain: no usable split + a username-like channel
+    """The fallback chain: no usable split + a username-like channel
     ('agnusia89', a letter+digit mix) or a random-ish >= 12-char single
     word -> the title-hash bucket, so copies of one record share ONE key
     instead of hiding under a channel handle."""
@@ -105,7 +106,8 @@ def test_artist_key_split_validation_junk_sides():
 def test_artist_key_vevo_channel_is_not_a_reversal_witness():
     """A squashed VEVO handle ('JethroTullVEVO') must not vote in the
     reversal check: a legit 'Jethro Tull - Bungle in the Jungle' keeps its
-    title-split artist key (the false reversal would break the s3 case)."""
+    title-split artist key (a false reversal would send a legit upload to
+    the channel fallback)."""
     assert artist_key(_cand("v1", "Jethro Tull - Bungle in the Jungle",
                             "JethroTullVEVO")) == ("artist", frozenset({"jethro", "tull"}))
 
@@ -113,7 +115,7 @@ def test_artist_key_vevo_channel_is_not_a_reversal_witness():
 # ════ 3. the guard: same-record collapse vs artist keep-2 ════
 
 def test_live_shape_four_copies_keep_one_come_clean(caplog):
-    """The exact live shape (q123): the official upload, a reversed split,
+    """The exact failing shape: the official upload, a reversed split,
     the bare '- Topic' title and an agnusia89 re-upload of Come Clean
     plus one other artist -> the card keeps ONE Come Clean (the best by
     the filter's raw ordering) and the other artist; the enriched list
@@ -144,9 +146,9 @@ def test_live_shape_four_copies_keep_one_come_clean(caplog):
 
 def test_same_record_group_collapses_even_inside_one_artist_bucket():
     """Three copies that ALL key to the same artist bucket ({hilary, duff}
-    via the split, the channel fallback and the reversal fix) still keep
-    only 1: the same-record pass runs first, so the artist keep-2 cannot
-    resurrect a second copy of the same song."""
+    via the split, the channel fallback and the reversed-split check)
+    still keep only 1: the same-record pass runs first, so the artist
+    keep-2 cannot resurrect a second copy of the same song."""
     filtered = [
         _cand("v1", "Hilary Duff - Come Clean", "Hilary Duff - Topic", 500),
         _cand("v2", "Come Clean", "Hilary Duff - Topic", 400),
@@ -162,7 +164,7 @@ def test_same_record_group_collapses_even_inside_one_artist_bucket():
 
 def test_artist_bucket_keeps_two_different_songs():
     """Artist semantics unchanged by the hardening: three DIFFERENT songs
-    by one artist (distinct title keys — no same-record subset matching)
+    by one artist (distinct title keys - no same-record subset matching)
     keep the best 2; the trigger, the window and the identity contract
     (no trigger -> the same list objects) are the original ones."""
     filtered = [

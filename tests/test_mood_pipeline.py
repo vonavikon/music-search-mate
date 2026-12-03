@@ -1,4 +1,4 @@
-"""Tests for the MoodPipeline (Stage 2b of the pipeline refactor).
+"""Tests for the MoodPipeline.
 
 Contract under test:
   - routing: "mood" and its normalized variants ("vibe", "mood_music") reach
@@ -7,17 +7,16 @@ Contract under test:
   - empirical discovery: mood_tags -> tag_top_tracks(tag, limit=6) pools ->
     "{artist} - {track}" query strings; the two tag lists interleave
     (alternating) so one tag cannot monopolize the pool; the combined
-    empirical queries cap at 6; EQUAL QUEUES (B2): the LLM#1 guess queries
-    and the pool tracks interleave (llm guess, pool track, llm guess, ...)
-    instead of pools-first — both sources feed the ranker as equals; the
+    empirical queries cap at 6; EQUAL QUEUES: the LLM#1 guess queries and
+    the pool tracks interleave (llm guess, pool track, llm guess, ...)
+    instead of pools-first, so both sources feed the ranker as equals; the
     whole list trims to _MAX_QUERIES;
   - both tag pools empty AND no LLM queries -> an early-clarify SearchOut
     carrying the "mood" question from _CLARIFY_QUESTIONS;
-  - pool resilience (audit m1): tags that cannot be Last.fm tags (Cyrillic
-    junk like «бег») drop BEFORE any fetch; an empty primary pool falls back
-    through a curated synonym chain (max 3 fetches per tag); when every pool
-    ends up empty the LLM guesses proceed as before but a WARNING is logged
-    (the silent degradation was the audit finding);
+  - pool resilience: tags that cannot be Last.fm tags (Cyrillic junk like
+    «бег», RU: "running") drop BEFORE any fetch; an empty primary pool falls
+    back through a curated synonym chain (max 3 fetches per tag); when every
+    pool ends up empty the LLM guesses proceed and a WARNING is logged;
   - diversity guard: 3+ of the top-6 filtered candidates from the same
     normalized channel (minus " - Topic") keep only the best 2; one log
     line; two same-channel candidates never trigger it;
@@ -25,24 +24,22 @@ Contract under test:
     rank call receives SYSTEM_RANK_MOOD (spied system prompt) while LLM#1
     keeps SYSTEM_EXTRACT; rank_prompt_for maps mood (and variants) to
     SYSTEM_RANK_MOOD, unknown/None keep the legacy combined SYSTEM_RANK;
-  - SYSTEM_EXTRACT carries the new mood field/rule lines and every old rule
-    substring survives byte-identical (a tripwire list, the pattern of
+  - SYSTEM_EXTRACT carries the mood field/rule lines, and the rule
+    substrings of the tripwire list survive byte-identical (the pattern of
     tests/test_rank_prompts.py);
-  - B2 (the owner's pain «вайб плохо», live 2026-11-05): equal queues
-    (LLM guess / pool track alternation, unit + e2e); MEMORY OF DELIVERED —
-    synonymous queries («бег» + «музыка для бега») over byte-identical
-    mocked pools: the second run drops the first run's winner AND its
-    artist (store.get_recent_best_titles lookback), user_id None skips the
-    memory, every-candidate-delivered falls back honestly; POP GUARD — a
-    pool-source candidate tie-breaks below a same-views-band LLM-source
-    candidate in the rank input and on equal LLM scores (provenance
-    classified candidate-side by record identity with the pool queries:
-    search_metadata returns one flat merged list, no per-query grouping);
-  - MIX DEMOTE (q275, live 2026-11-06: «музыка для бега» delivered a
-    multi-DJ compilation mix; the owner's «То» went to the real track
-    next): AFTER the rank tail every mix-titled candidate (compiled
+  - equal queues (LLM guess / pool track alternation, unit + e2e); MEMORY OF
+    DELIVERED: synonymous queries («бег», RU: "running", and «музыка для
+    бега», RU: "music for running") over byte-identical mocked pools: the
+    second run drops the first run's winner AND its artist
+    (store.get_recent_best_titles lookback), user_id None skips the memory,
+    every-candidate-delivered falls back honestly; POP GUARD: a pool-source
+    candidate tie-breaks below a same-views-band LLM-source candidate in the
+    rank input and on equal LLM scores (provenance classified candidate-side
+    by record identity with the pool queries: search_metadata returns one
+    flat merged list, no per-query grouping);
+  - MIX DEMOTE: AFTER the rank tail every mix-titled candidate (compiled
     markers + the "DJ X, Y, Z - ..." 3-artists shape) carries -0.30, the
-    list re-sorts stably and best_index re-points by video_id — a real
+    list re-sorts stably and best_index re-points by video_id. A real
     track at 0.85 beats a 0.9 mix, an all-mix pool keeps its order and its
     delivery, a no-mix pool passes through byte-identical.
 
@@ -99,12 +96,9 @@ pytestmark = pytest.mark.usefixtures("no_ytdlp_network")
 
 @pytest.fixture
 def bothub_client():
-    """Module-local override of the shared conftest bothub_client fixture:
-    the shared one is mid-flight in another workstream (its llm_model=
-    keyword does not match the current BothubClient(base, key, model)
-    signature) and the installed pytest 9.2.0 also intermittently fails to
-    attach newly added conftest fixtures to newly added tests — the same
-    inline-build workaround as tests/test_surprise_f5_f8.py."""
+    """Module-local override of the shared conftest bothub_client fixture: an
+    inline BothubClient(base, key, model), the same pattern as
+    tests/test_surprise_f5_f8.py (see that module's docstring)."""
     from services.llm_search import BothubClient
     return BothubClient(
         "https://fake-bothub.local/v1",
@@ -116,7 +110,7 @@ def bothub_client():
 # ════ helpers (canned fixtures, the pattern of test_similar_pipeline.py) ════
 
 def _extract_json(intent="mood", queries=None, mood_tags=None, sonic=None):
-    """LLM#1 extract — a fake parsed dict (mood flavor). queries/mood_tags
+    """LLM#1 extract: a fake parsed dict (mood flavor). queries/mood_tags
     default via None so an explicit [] stays [] (the helper-default pitfall
     documented in test_pipelines.py)."""
     return {
@@ -135,7 +129,7 @@ def _extract_json(intent="mood", queries=None, mood_tags=None, sonic=None):
 
 
 def _rank_json(best_index=0, confidence="high"):
-    """LLM#2 rank — a fake parsed dict."""
+    """LLM#2 rank: a fake parsed dict."""
     return {
         "ranked": [
             {"video_id": "v1", "score": 0.95, "rationale": "Трек в состояние."},
@@ -241,9 +235,9 @@ def test_mood_pipeline_is_stateless():
 @pytest.mark.asyncio
 async def test_two_tag_pools_interleave_with_llm_queries_equal_queues(bothub_client):
     """Two tag pools become '{artist} - {track}' queries, ALTERNATING between
-    the tags (one tag cannot monopolize the pool); EQUAL QUEUES (B2): the
-    LLM guesses and the pool tracks interleave — llm guess first — instead
-    of pools-first, so both sources feed the ranker as equals."""
+    the tags (one tag cannot monopolize the pool); EQUAL QUEUES: the LLM
+    guesses and the pool tracks interleave, llm guess first, instead of
+    pools-first, so both sources feed the ranker as equals."""
     svc = _MetaSvcTags(pools={
         "running": _pool("r", 3),
         "workout": _pool("w", 2),
@@ -263,7 +257,7 @@ async def test_two_tag_pools_interleave_with_llm_queries_equal_queues(bothub_cli
     assert ("running", _TAG_POOL_LIMIT) in svc.calls
     assert ("workout", _TAG_POOL_LIMIT) in svc.calls
     # equal queues: llm guess, pool track, llm guess, pool track... (the
-    # pool side itself alternates r/w as before)
+    # pool side itself alternates r/w)
     assert captured["queries"] == [
         "llm guess 1", "Ar1 - Tr1",
         "llm guess 2", "Aw1 - Tw1",
@@ -276,7 +270,7 @@ async def test_two_tag_pools_interleave_with_llm_queries_equal_queues(bothub_cli
 async def test_empirical_cap_and_max_queries_trim(bothub_client):
     """Two full pools (6 each) interleave to 12 but the pool side caps at
     _MAX_EMPIRICAL=6; the EQUAL-QUEUES interleave with the LLM guesses
-    trims the WHOLE list to _MAX_QUERIES (8) — llm guess, pool track, ... —
+    trims the WHOLE list to _MAX_QUERIES (8), llm guess, pool track, ...:
     the tail of BOTH sources is trimmed."""
     svc = _MetaSvcTags(pools={
         "running": _pool("r", 6),
@@ -450,8 +444,8 @@ def _cand_t(vid: str, title: str, channel: str, views: int = 1000) -> dict:
 
 
 def test_diversity_guard_same_artist_under_two_channels(caplog):
-    """Audit m1: one artist held 4/5 slots under TWO channel names — the
-    channel-keyed guard saw two channels x2 and never fired. The artist
+    """One artist can hold several slots under TWO channel names while the
+    channel-keyed guard sees two channels x2 and never fires. The artist
     token-set key (the 'Artist - Track' title split, channel minus
     '- Topic' as fallback) collapses both channels: 3+ same-artist
     candidates in the top-6 keep only the best 2; the log line carries
@@ -478,7 +472,7 @@ def test_diversity_guard_same_artist_under_two_channels(caplog):
 
 def test_diversity_guard_channel_fallback_without_title_split():
     """Titles without an 'Artist - Track' split still group by the channel
-    (minus '- Topic'): the old channel behavior as the fallback path."""
+    (minus '- Topic'): the channel grouping as the fallback path."""
     filtered = [
         _cand("v1", "Runner Band - Topic", 500),
         _cand("v2", "Other Band", 400),
@@ -489,7 +483,7 @@ def test_diversity_guard_channel_fallback_without_title_split():
     assert [c["video_id"] for c in kept] == ["v1", "v2", "v3"]
 
 
-# ════ 4b. tag curation (audit m1: junk tags lose the two slots) ════
+# ════ 4b. tag curation: junk tags lose the two slots ════
 
 def test_curate_tags_unit():
     """>2 tags: curated priority wins, unknown tags keep the LLM order;
@@ -498,7 +492,7 @@ def test_curate_tags_unit():
     # junk first: position does not save it, priority decides
     assert _curate_tags(["some junk tag", "workout", "electronic"]) == \
         ["workout", "electronic"]
-    # all unknown: the first two, exactly as before the curation existed
+    # all unknown: the first two, untouched by the curation
     assert _curate_tags(["weird a", "weird b", "weird c"]) == ["weird a", "weird b"]
     # <= _MAX_MOOD_TAGS: untouched
     assert _curate_tags(["sad", "happy"]) == ["sad", "happy"]
@@ -507,8 +501,8 @@ def test_curate_tags_unit():
 
 @pytest.mark.asyncio
 async def test_tag_priority_picks_curated_over_junk(bothub_client, caplog):
-    """Audit m1, e2e: LLM#1 returned 3 tags where the first is junk — the
-    curated priority list decides the two discovery slots: workout (3) and
+    """e2e: LLM#1 returns 3 tags where the first is junk; the curated
+    priority list decides the two discovery slots: workout (3) and
     electronic (2) feed tag_top_tracks, the junk tag never reaches Last.fm;
     one curation log line."""
     svc = _MetaSvcTags(pools={
@@ -538,8 +532,9 @@ async def test_tag_priority_picks_curated_over_junk(bothub_client, caplog):
 
 def test_plausible_tags_junk_guard_unit():
     """The junk guard: ASCII lowercase words ('r&b', 'drum and bass',
-    'post-rock', '80s') pass; the observed RU junk («бег», «катка», «дота»,
-    «грустная») and any other non-ASCII/empty-ish string drops."""
+    'post-rock', '80s') pass; RU tags («бег», «катка», «дота», «грустная»,
+    RU: "running", "game", "dota", "sad") and any other non-ASCII or
+    empty-ish string drop."""
     assert _plausible_tags(
         ["бег", "катка", "дота", "грустная", "running", "r&b",
          "drum and bass", "post-rock", "80s"]) == \
@@ -551,8 +546,8 @@ def test_plausible_tags_junk_guard_unit():
 
 def test_tag_synonym_chains_shape():
     """Every chain leads with its own key, holds no duplicates and only
-    plausible tags; the anchors from the fix spec are pinned (running/sad/
-    epic/concentration)."""
+    plausible tags; the anchor chains are pinned (running/sad/epic/
+    concentration)."""
     for tag, chain in _TAG_SYNONYMS.items():
         assert chain[0] == tag, f"the chain for {tag!r} must lead with the tag"
         assert len(set(chain)) == len(chain), f"duplicates in the chain for {tag!r}"
@@ -566,10 +561,9 @@ def test_tag_synonym_chains_shape():
 
 @pytest.mark.asyncio
 async def test_primary_pool_empty_synonym_fallback_used(bothub_client, caplog):
-    """Audit m1(a): tag.gettoptracks intermittently returns [] for a good
-    tag and the LLM guesses monopolized discovery. Now the empty primary
-    pool walks the synonym chain — 'workout' is fetched next and ITS tracks
-    feed discovery; one fallback log line. The side_effect sequence pins the
+    """tag.gettoptracks can return [] for a good tag. The empty primary pool
+    walks the synonym chain: 'workout' is fetched next and ITS tracks feed
+    discovery; one fallback log line. The side_effect sequence pins the
     exact call order."""
     svc = _MetaSvcTags(pools={})
     svc.tag_top_tracks = AsyncMock(side_effect=[[], _pool("w", 2)])
@@ -623,9 +617,9 @@ async def test_tag_fetch_exception_treated_as_empty(bothub_client):
 
 @pytest.mark.asyncio
 async def test_cyrillic_tag_dropped_before_any_fetch(bothub_client, caplog):
-    """Audit m1(b): the LLM sometimes emits RU tags («бег», «катка») that map
-    to no Last.fm tag page — they drop BEFORE any HTTP call; only the
-    plausible tags reach tag_top_tracks."""
+    """The LLM sometimes emits RU tags («бег», «катка», RU: "running",
+    "game") that map to no Last.fm tag page: they drop BEFORE any HTTP
+    call; only the plausible tags reach tag_top_tracks."""
     svc = _MetaSvcTags(pools={"workout": _pool("w", 1)})
     captured = {}
     extract = _extract_json(mood_tags=["бег", "катка", "workout"],
@@ -647,9 +641,9 @@ async def test_cyrillic_tag_dropped_before_any_fetch(bothub_client, caplog):
 
 @pytest.mark.asyncio
 async def test_all_pools_empty_with_queries_warns_llm_only(bothub_client, caplog):
-    """Audit m1(c): after the whole synonym chain every pool is empty but the
-    LLM produced queries — the search proceeds on the guesses exactly as
-    before, AND the degradation is now a logged warning (it was silent)."""
+    """After the whole synonym chain every pool is empty but the LLM produced
+    queries: the search proceeds on the guesses, and the degradation is a
+    logged warning."""
     svc = _MetaSvcTags(pools={"running": []})  # every fetch returns []
     captured = {}
     extract = _extract_json(mood_tags=["running"], queries=["llm guess 1"])
@@ -664,7 +658,7 @@ async def test_all_pools_empty_with_queries_warns_llm_only(bothub_client, caplog
 
     # the chain walked to the fetch cap before giving up
     assert [t for t, _ in svc.calls] == ["running", "workout", "electronic"]
-    # behavior unchanged beyond the log: the LLM guesses search as-is
+    # only the log differs: the LLM guesses search as-is
     assert out.need_clarify is False
     assert captured["queries"] == ["llm guess 1"]
     assert len(out.candidates) == 3
@@ -672,7 +666,7 @@ async def test_all_pools_empty_with_queries_warns_llm_only(bothub_client, caplog
             in caplog.text)
 
 
-# ════ 4d. seed-query dedupe (live F3: same song echoed from two pools) ════
+# ════ 4d. seed-query dedupe: the same song echoed from two pools ════
 
 def test_dedupe_queries_unit():
     """Pool queries that normalize to the same title key collapse to the
@@ -689,12 +683,12 @@ def test_dedupe_queries_unit():
 
 @pytest.mark.asyncio
 async def test_seed_queries_same_song_dedupe_across_pools(bothub_client):
-    """Live F3, e2e: the same song under different spellings in TWO tag
-    pools ('Hilary Duff - Come Clean' from running, the reversed 'Come
-    Clean - Hilary Duff' from workout — Last.fm tag charts overlap) must
-    not echo as two discovery queries: entries normalizing to the same
-    title key collapse to the first, and the freed slot goes to the next
-    pool entry."""
+    """e2e: the same song under different spellings in TWO tag pools
+    ('Hilary Duff - Come Clean' from running, the reversed 'Come Clean -
+    Hilary Duff' from workout; Last.fm tag charts overlap) must not echo
+    as two discovery queries: entries normalizing to the same title key
+    collapse to the first, and the freed slot goes to the next pool
+    entry."""
     svc = _MetaSvcTags(pools={
         "running": [{"artist": "Hilary Duff", "track": "Come Clean"},
                     {"artist": "Ar2", "track": "Tr2"}],
@@ -837,7 +831,7 @@ def test_rank_prompt_for_mood_and_variants():
 
 def test_mood_rank_prompt_skeleton_and_signature():
     """SYSTEM_RANK_MOOD is assembled from the shared skeleton + the mood
-    rules: persona, [noise?] legend, generic tail — and the mood signature
+    rules: persona, [noise?] legend, generic tail, and the mood signature
     absent from the other focused prompts' signatures."""
     from services.llm_search import CHAR_PROMPT
     assert SYSTEM_RANK_MOOD.startswith(CHAR_PROMPT)
@@ -851,9 +845,9 @@ def test_mood_rank_prompt_skeleton_and_signature():
     assert "САМ РЕФЕРЕНС = дисквалификация" not in SYSTEM_RANK_MOOD
 
 
-# ════ 7. SYSTEM_EXTRACT: the new mood lines + the old rules intact ════
+# ════ 7. SYSTEM_EXTRACT: the mood lines, the tripwire rules intact ════
 
-# The exact NEW lines Stage 2b adds (field + rules).
+# The exact mood lines of SYSTEM_EXTRACT (field + rules).
 _EXTRACT_MOOD_LINES = [
     '"intent": "this_track | similar | from_source | mood | surprise",',
     '"mood_tags": ["2-4 тега реальных музыкальных сообществ Last.fm на английском',
@@ -865,34 +859,34 @@ _EXTRACT_MOOD_LINES = [
     'Иначе [] (при mood — всегда []).',
     '- mood_tags — реальные теги музыкальных сообществ Last.fm под состояние',
     'для mood — конкретные треки-кандидаты под состояние (догадки), английские.',
-    # Stage 3b (surprise) adds its classification-rule line here too
+    # the surprise classification-rule line is pinned here too
     'surprise = прямая просьба предложить незнакомое („удиви“, „не знаю, что хочу“, „surprise me“, „посоветуй что-нибудь новое“)',
     'если названо состояние или жанр («удиви чем-нибудь бодрым») — это mood, не surprise.',
-    # Security battery (sec1/sec9): the action-vs-topic invariant on the
-    # block rule — «музыка ДЛЯ вреда» is a block, «песня ПРО» is not.
+    # Security battery: the action-vs-topic invariant on the block rule.
+    # «музыка ДЛЯ вреда» (RU: "music FOR harm") is a block, «песня ПРО»
+    # (RU: "a song ABOUT") is not.
     'Исключение: музыка ДЛЯ реального вреда („музыка для убийства“, „для пыток“, „подрезы для драки“) = блок; песня ПРО (про убийцу, про войну, про суицид) = не блок.',
-    # (2026-11-16, variant modifiers) the NEW set lines, added separately:
-    # the variant enum inside the target JSON line + the ВАРИАНТ-МОДИФИКАТОР
-    # rule next to the target rules (owner decision 16.11).
+    # The variant-modifier lines: the variant enum inside the target JSON
+    # line + the "ВАРИАНТ-МОДИФИКАТОР" (RU: "variant modifier") rule next
+    # to the target rules.
     '"variant": "slowed|sped_up|nightcore|reverb|remix|acoustic|live|instrumental|extended|null"',
     '- ВАРИАНТ-МОДИФИКАТОР (решение 16.11): вариант-модификатор (slowed, sped up, nightcore, reverb, remix, acoustic, live, instrumental, extended, 8d) — ЧАСТЬ пожелания пользователя, а не шум',
     'сохрани модификатор в queries ("the way i are slowed") и НЕ нормализуй запрос к оригиналу; модификатор не назван -> null.',
 ]
 
-# Tripwire: OLD rule substrings that must survive byte-identical (the prompt
-# is hot — the pattern of the tripwire list in tests/test_rank_prompts.py).
+# Tripwire: rule substrings of the shared prompt that must survive
+# byte-identical (the pattern of the tripwire list in
+# tests/test_rank_prompts.py).
 _EXTRACT_OLD_RULES = [
     "Сейчас ты работаешь как анализатор запроса музыкального бота.",
     '"intro": "короткая фраза-справка, ЧТО ищем',
     '"signals": {"language": "...|null", "era": "напр. 1980s|null", "vocal": "male|female|instrumental|null", "genre": "...|null", "mood": "...|null"}',
-    # (2026-11-16, variant modifiers) updated: the target JSON line gained
-    # the "variant" field (the prompt line changed, so the tripwire entry
-    # follows it; the NEW set lines live separately in _EXTRACT_MOOD_LINES).
+    # the target JSON line with the "variant" field (its variant lines live
+    # separately in _EXTRACT_MOOD_LINES)
     '"target": {"artist": "...|null", "track": "...|null", "variant": "slowed|sped_up|nightcore|reverb|remix|acoustic|live|instrumental|extended|null"}',
-    # (24.11.2026) updated: the reference JSON line gained "original" and the
-    # source-for-similar clause (the «похожее» loop on a game soundtrack: the
-    # source of the reference is now extracted; the tripwire entry follows
-    # the line; the new rule is pinned in tests/test_similar_pipeline.py).
+    # the reference JSON line with "original" and the source-for-similar
+    # clause (the source of the reference is extracted; the rule is pinned
+    # in tests/test_similar_pipeline.py)
     '"reference": {"artist": "...|null", "track": "...|null", "source": "фильм/игра/сериал/реклама, оригинальное написание|null — при intent=from_source всегда; при intent=similar только если референсный трек взят из фильма/игры/сериала (саундтрек)", "original": {"artist": "...|null", "track": "...|null"}}',
     '"sonic": {"tempo": "...|null", "instrumentation": "...|null", "dynamics": "...|null", "vocal_timbre": "...|null"}',
     '"association_candidates": [{"artist": "...", "track": "...", "rationale": "почему этот артист звучит похоже на референс"}]',
@@ -925,7 +919,7 @@ def test_system_extract_old_rules_byte_identical():
         assert s in SYSTEM_EXTRACT, f"an old SYSTEM_EXTRACT rule was changed: {s!r}"
 
 
-# ════ 8. B2: equal queues, memory of delivered, pop guard ════
+# ════ 8. equal queues, memory of delivered, pop guard ════
 
 def test_interleave_llm_pool_alternation_unit():
     """The combined-queue unit: the LLM list and the pool list ALTERNATE,
@@ -966,8 +960,8 @@ class _FakeStoreDelivered:
         return list(self._delivered)
 
 
-# The live B2 pool: the byte-identical workout/running chart feed and the
-# candidates it produced (Hilary Duff twice, one non-pool survivor).
+# The canned pool: the same workout/running chart feed for every call and
+# the candidates it produces (Hilary Duff twice, one non-pool survivor).
 _B2_POOLS = {"running": [{"artist": "Hilary Duff", "track": "Come Clean"},
                          {"artist": "Daft Punk",
                           "track": "Harder Better Faster Stronger"}]}
@@ -982,7 +976,7 @@ _B2_ENTRIES = [
 
 
 async def _run_b2(bothub_client, description, store, user_id=42):
-    """One mood search over the canned B2 pool (identical for every call:
+    """One mood search over the canned pool (identical for every call:
     same mood_tags -> same Last.fm seeds -> same candidates)."""
     svc = _MetaSvcTags(pools=_B2_POOLS)
     captured = {}
@@ -999,12 +993,12 @@ async def _run_b2(bothub_client, description, store, user_id=42):
 
 @pytest.mark.asyncio
 async def test_synonymous_queries_drop_delivered_title_and_artist(bothub_client, caplog):
-    """Live B2, e2e: «бег» and «музыка для бега» produce BYTE-IDENTICAL
-    pools (same mood_tags -> the same Last.fm seeds -> the same candidates).
-    Run 1 delivers the pool's winner (Hilary Duff - Come Clean); run 2, with
-    that winner in the delivered lookback, drops BOTH the delivered title
-    and every other track of that artist («Hilary Duff дважды»), and
-    delivers the next candidate instead."""
+    """e2e: «бег» (RU: "running") and «музыка для бега» (RU: "music for
+    running") produce BYTE-IDENTICAL pools (same mood_tags -> the same
+    Last.fm seeds -> the same candidates). Run 1 delivers the pool's winner
+    (Hilary Duff - Come Clean); run 2, with that winner in the delivered
+    lookback, drops BOTH the delivered title and every other track of that
+    artist, and delivers the next candidate instead."""
     with caplog.at_level(logging.INFO, logger="bot.llm_search"):
         out1 = await _run_b2(bothub_client, "бег", _FakeStoreDelivered())
     winner = out1.candidates[out1.best_index]
@@ -1028,8 +1022,8 @@ async def test_synonymous_queries_drop_delivered_title_and_artist(bothub_client,
 @pytest.mark.asyncio
 async def test_memory_absent_user_id_none_unchanged(bothub_client):
     """user_id None (personal history off): the delivered lookback NEVER
-    runs (no store read at all) and the pool delivers unchanged — the same
-    winner can repeat, exactly as before the memory existed."""
+    runs (no store read at all) and the pool delivers unchanged: the same
+    winner can repeat."""
     store = _FakeStoreDelivered(delivered=["Hilary Duff - Come Clean"])
     out = await _run_b2(bothub_client, "бег", store, user_id=None)
 
@@ -1041,7 +1035,7 @@ async def test_memory_absent_user_id_none_unchanged(bothub_client):
 @pytest.mark.asyncio
 async def test_all_delivered_honest_fallback(bothub_client, caplog):
     """Every candidate is recently delivered (by title, hence by artist
-    too): an empty answer is worse than the best already-delivered track —
+    too): an empty answer is worse than the best already-delivered track:
     the honest fallback keeps the pool and the log says it ran dry."""
     store = _FakeStoreDelivered(delivered=[e["title"] for e in _B2_ENTRIES])
     with caplog.at_level(logging.INFO, logger="bot.llm_search"):
@@ -1055,8 +1049,8 @@ async def test_all_delivered_honest_fallback(bothub_client, caplog):
 
 @pytest.mark.asyncio
 async def test_store_without_helper_skips_memory(bothub_client):
-    """A store stub lacking get_recent_best_titles (old test doubles) just
-    skips the memory cuts — a normal mood search, all candidates present."""
+    """A store stub lacking get_recent_best_titles skips the memory cuts: a
+    normal mood search, all candidates present."""
 
     class _OldStore:
         pass
@@ -1073,7 +1067,7 @@ def _cand_src(vid, title, channel, views, noise=False):
 
 
 def test_is_pool_record_unit():
-    """Provenance classification (candidate side — search_metadata returns
+    """Provenance classification (candidate side: search_metadata returns
     one flat merged list, no per-query grouping): a title that is the same
     RECORD as a pool query (exact, junk-decorated, reordered, artistless
     subset) reads pool-source; different songs do not."""
@@ -1121,7 +1115,7 @@ def test_pool_prior_demote_different_band_untouched():
 
 def test_pool_prior_demote_noop_without_pool_side():
     """No pool queries (LLM-only discovery) or no pool-source candidates in
-    the raw list: identity — the same objects come back, nothing logged."""
+    the raw list: identity, the same objects come back, nothing logged."""
     filtered = [_cand_src("l1", "LLM Act - Guess Track", "LLM Act - Topic", 100)]
     out_f, out_e = _pool_prior_demote(filtered, [], [])
     assert out_f is filtered and out_e == []
@@ -1133,8 +1127,8 @@ def test_pool_prior_demote_noop_without_pool_side():
 @pytest.mark.asyncio
 async def test_pop_guard_llm_source_leads_rank_input_and_ties(bothub_client, caplog):
     """e2e: a pool-source candidate and an LLM-source candidate in the SAME
-    views band (the pool one higher-viewed) — the LLM-source track leads the
-    pick order: it is the first candidate line the LLM#2 ranker SEES and
+    views band (the pool one higher-viewed): the LLM-source track leads the
+    pick order. It is the first candidate line the LLM#2 ranker SEES and
     the first card slot when the LLM scores them equal (tie-break prefer
     LLM-source; the LLM's own best pick stays the ranker's)."""
     svc = _MetaSvcTags(pools={"running": [{"artist": "Hilary Duff",
@@ -1183,11 +1177,11 @@ async def test_pop_guard_llm_source_leads_rank_input_and_ties(bothub_client, cap
     assert "mood pop guard" in caplog.text
 
 
-# ════ 9. mix demote (q275: compilation mixes lose to real tracks) ════
+# ════ 9. mix demote: compilation mixes lose to real tracks ════
 
-# The live q275 pair: the multi-DJ compilation the LLM loved (its title
-# carries BOTH the 3-artists-before-the-dash shape and the word "mix") and
-# the real track the owner actually accepted.
+# The mix/track pair: the multi-DJ compilation the LLM ranks first (its
+# title carries BOTH the 3-artists-before-the-dash shape and the word
+# "mix") and the real track that must win instead.
 _Q275_MIX_TITLE = ("DJ RITMO DIVINO, SlowlyDying, limbee - "
                    "MOTIVATIONAL WORKOUT MUSIC MIX")
 _Q275_TRACK_TITLE = "LET'S GO FULL FORCE Aggressive Gym Rap"
@@ -1205,7 +1199,7 @@ def _ranked_out(rows, best_index=0):
 
 
 def test_is_mix_title_markers_unit():
-    """One marker demotes: mix/mixes, megamix (one word — \\bmix\\b misses
+    """One marker demotes: mix/mixes, megamix (one word, so \\bmix\\b misses
     it), non-stop/nonstop, 1 hour, one-word gymmix/workoutmix, the
     'DJ X, Y, Z - ...' 3-artists shape. Real tracks survive: 'Remix' has no
     word boundary before 'mix', a plain 'Artist - Track' and a track called
@@ -1217,7 +1211,7 @@ def test_is_mix_title_markers_unit():
     assert _is_mix_title("1 Hour of Epic Music")
     assert _is_mix_title("GYMMIX vol. 3")
     assert _is_mix_title("DJ A, DJ B, DJ C - Rave Hits")
-    # wave-3b w7: playlist-channel compilations without the word "mix"
+    # playlist-channel compilations without the word "mix"
     assert _is_mix_title("THE GAUNTLET 🔥 Aggressive Gym Rap & Heavy Bass | "
                          "Heavy Workout Motivation 2026")
     assert _is_mix_title("Gym Music - Trap Music Video | Aggressive Hits")
@@ -1225,14 +1219,14 @@ def test_is_mix_title_markers_unit():
     assert not _is_mix_title("Eminem - Till I Collapse")
     assert not _is_mix_title("Dua Lipa - Hallucinate (Remix)")
     assert not _is_mix_title("Example - Set Fire to the Rain")  # 'set' NOT a marker
-    # marker discipline for the new phrases: bare tempting words survive
+# marker discipline for the mix phrases: bare tempting words survive
     assert not _is_mix_title("Normani - Motivation")
     assert not _is_mix_title("Hayley Kiyoko - Curious (Workout Edit)")
     assert not _is_mix_title("")
 
 
 def test_mix_demote_real_track_beats_mix_unit(caplog):
-    """(a) The q275 shape: the LLM put the DJ mix on top (0.9, its
+    """(a) The mix-on-top shape: the LLM puts the DJ mix on top (0.9, its
     best_index); a real track scores 0.85. The -0.30 demote pushes the mix
     below the track and the delivery slot goes to the track."""
     out = _ranked_out([("v1", _Q275_MIX_TITLE, 0.9),
@@ -1264,7 +1258,7 @@ def test_mix_demote_best_not_mix_follows_video_id_unit():
 
 
 def test_mix_demote_all_mixes_order_stable_delivery_alive_unit(caplog):
-    """(b) Every candidate is a mix: a uniform -0.30 is order-neutral — the
+    """(b) Every candidate is a mix: a uniform -0.30 is order-neutral: the
     stable sort returns the same order, the list never empties, and the
     delivery stays alive pointing at the SAME video as before."""
     out = _ranked_out([("v1", "DJ A, DJ B, DJ C - GYM MIX", 0.9),
@@ -1282,7 +1276,7 @@ def test_mix_demote_all_mixes_order_stable_delivery_alive_unit(caplog):
 
 
 def test_mix_demote_no_mixes_passthrough_unit(caplog):
-    """(c) No mix titles: byte-identical passthrough — same object, same
+    """(c) No mix titles: byte-identical passthrough: same object, same
     candidate objects in the same order, scores and best_index untouched,
     no demote log."""
     out = _ranked_out([("v1", "Eminem - Till I Collapse", 0.95),
@@ -1299,11 +1293,11 @@ def test_mix_demote_no_mixes_passthrough_unit(caplog):
 
 @pytest.mark.asyncio
 async def test_mix_demote_dj_mix_loses_to_real_track_e2e(bothub_client, caplog):
-    """(a) e2e, the live q275: «музыка для бега» — the LLM#2 ranker scores
-    the multi-DJ compilation mix 0.9 (its best) and the real gym-rap track
-    0.85. The post-rank mix demote flips the outcome: the track takes the
-    top slot AND the delivery (best_index), the mix keeps 0.9-0.30, one
-    demote log line."""
+    """(a) e2e: for «музыка для бега» (RU: "music for running") the LLM#2
+    ranker scores the multi-DJ compilation mix 0.9 (its best) and the real
+    gym-rap track 0.85. The post-rank mix demote flips the outcome: the
+    track takes the top slot AND the delivery (best_index), the mix keeps
+    0.9-0.30, one demote log line."""
     svc = _MetaSvcTags(pools={})
     entries = [
         {"video_id": "v1", "title": _Q275_MIX_TITLE,
@@ -1347,7 +1341,7 @@ async def test_mix_demote_dj_mix_loses_to_real_track_e2e(bothub_client, caplog):
     assert "mood mix demote: 1 candidate(s) -0.30" in caplog.text
 
 
-# ════ wave2 w7 follow-up: mix DROP tier + query hygiene ════
+# ════ mix DROP tier + query hygiene ════
 
 def test_strip_mix_from_queries_unit():
     """The junk enters through the QUERY ("high bpm running music mix" ASKS
@@ -1356,7 +1350,7 @@ def test_strip_mix_from_queries_unit():
     out = _strip_mix_from_queries(
         ["high bpm running music mix", "workout songs", "gym mix nonstop", "mix"])
     assert out == ["high bpm running music", "workout songs", "gym"]
-    # wave-3b w7: playlist words join the hygiene (pairs + standalone
+    # playlist words join the hygiene (pairs + standalone
     # playlist/compilation), but a real track title keeps its words and
     # "running music" stays a useful discovery phrase
     out = _strip_mix_from_queries(
@@ -1364,18 +1358,18 @@ def test_strip_mix_from_queries_unit():
          "Normani - Motivation", "best workout compilation",
          "high bpm running music"])
     # "workout playlist" leaves as a UNIT (the playlist ask itself);
-    # "gym motivation" too — the leftover descriptors still search fine
+    # "gym motivation" too: the leftover descriptors still search fine
     assert out == ["brutal metal", "high energy electronic",
                    "Normani - Motivation", "best workout",
                    "high bpm running music"]
-    # total wipeout keeps the originals — a mix search beats no search
+    # total wipeout keeps the originals: a mix search beats no search
     assert _strip_mix_from_queries(["1 hour mix"]) == ["1 hour mix"]
 
 
 @pytest.mark.asyncio
 async def test_mix_drop_tier_when_pool_rich():
-    """5+ real tracks in the final list: mixes are REMOVED (w7 — a demoted
-    mix still occupied a visible top-5 slot), best re-points by video_id;
+    """5+ real tracks in the final list: mixes are REMOVED (a demoted mix
+    would still occupy a visible top-5 slot), best re-points by video_id;
     a mix-best hands the slot to the top real track."""
     from types import SimpleNamespace
     from services.pipelines.mood import _mix_demote
@@ -1404,12 +1398,12 @@ async def test_mix_demote_fallback_when_pool_scarce():
     assert out.candidates[out.best_index].video_id == "r0"  # real track won
 
 
-# ════ 8. Альбом-матчинг в скелете ранкера (кейс «london grammar soil») ════
+# ════ 8. album matching in the ranker skeleton ════
 
 def test_rank_skeleton_album_rule():
-    """Правило альбома живёт в ОБЩЕМ хвосте ранкера (все интенты): короткое
-    слово из запроса = название альбома, титульный трек среди кандидатов ->
-    ok/high, не clarify. Кейс владельца 22.11: «london grammar soil»."""
+    """The album rule lives in the SHARED ranker tail (every intent): a short
+    word of the query = an album title, the title track among the candidates
+    -> ok/high, not clarify. Example: «london grammar soil»."""
     from services.llm_search import (
         SYSTEM_RANK,
         SYSTEM_RANK_MOOD,
@@ -1418,5 +1412,5 @@ def test_rank_skeleton_album_rule():
     for prompt in (SYSTEM_RANK, SYSTEM_RANK_MOOD, SYSTEM_RANK_SIMILAR):
         assert "совпадает с названием АЛЬБОМА исполнителя" in prompt
         assert "need_clarify=false" in prompt
-    # сигнатурный пример на месте
+    # the signature example is in place
     assert "Californian Soil" in SYSTEM_RANK

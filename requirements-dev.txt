@@ -3,6 +3,6 @@ pytest-asyncio>=0.24
 # make test runs pytest with --timeout=30 (Makefile); without the plugin pytest refuses the option
 pytest-timeout>=2.4.0
 
-# CI: нужны тестам web-части (доки-иконки, метрики)
+# used by the web tests (info page icons, metrics)
 pillow>=10
 prometheus-client>=0.20

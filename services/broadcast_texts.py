@@ -1,4 +1,4 @@
-"""Texts of the Nov 2026 release announcement (broadcast + EN/RU toggle).
+"""Texts of the release announcement (broadcast + EN/RU toggle).
 
 Single source of truth: scripts/broadcast.py sends these, the `bc:` callback
 in bot/handler.py swaps them in place. Kept in a dependency-free module so

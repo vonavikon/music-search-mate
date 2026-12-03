@@ -1,4 +1,4 @@
-"""Clarification memory (audit П1, prod 12.11 «мадагаскар 2»): the handler side.
+"""Clarification memory: the handler side.
 
 A from_source search fixes the movie; the user's clarify answers are fragments
 with no source in them. The handler must (1) remember the from_source reference
@@ -7,7 +7,7 @@ search_candidates for every NEW user text, (3) never for refinement envelopes
 (ORIGINAL_QUERY: ...), the sim button or restarts, (4) drop it on /new.
 
 Storage is asserted on the module dict bot.handler._SOURCE_ANCHOR (user_id ->
-(source, ts)); the supply — on the search_candidates mock kwargs. Fixture and
+(source, ts)); the supply on the search_candidates mock kwargs. Fixture and
 driver patterns follow tests/test_handler.py (MagicMock/AsyncMock over real
 dicts, conftest meta/search-cache isolation applies automatically).
 """
@@ -41,7 +41,7 @@ def _hermetic_usage(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _isolated_anchor_store():
-    """The anchor store is module-level state — never leak it between tests."""
+    """The anchor store is module-level state: it must never leak between tests."""
     _SOURCE_ANCHOR.clear()
     yield
     _SOURCE_ANCHOR.clear()
@@ -50,8 +50,8 @@ def _isolated_anchor_store():
 # ════ helpers (patterns lifted from tests/test_handler.py) ════
 
 def _fake_out(**kw):
-    """A SearchOut; the default is the prod П1 shape — a from_source search that
-    ends in a clarify question (the branch that triggered the 12.11 incident)."""
+    """A SearchOut; the default is a from_source search that ends in a clarify
+    question."""
     defaults = {
         "intent": "from_source",
         "signals": {},
@@ -76,7 +76,7 @@ def _fake_out(**kw):
 
 async def _run_finish(out):
     """Drive _finish_search directly (the shape of _run_finish_search in
-    test_handler.py, cut to the clarify branch — no media/download needed)."""
+    test_handler.py, cut to the clarify branch: no media/download needed)."""
     update = MagicMock()
     update.effective_user = User(id=UID, is_bot=False, first_name="Test")
     update.effective_chat = MagicMock()
@@ -131,7 +131,7 @@ async def _drive_message(text, search_out, fake_config, *, chat_id=456,
 
 async def test_from_source_result_stores_anchor():
     """A finished from_source search with reference.source stores the anchor
-    per user — the exact prod shape (the search ends in a clarify question)."""
+    per user: the search ends in a clarify question."""
     before = time.time()
     await _run_finish(_fake_out())
     entry = _SOURCE_ANCHOR.get(UID)
@@ -170,9 +170,9 @@ async def test_anchor_store_cap_drops_oldest():
 # ════ 2. supply ════
 
 async def test_next_text_search_receives_anchor(fake_config):
-    """The 12.11 case: after «мадагаскар 2» the fragment answer («нет, ее
-    включали когда угнали машину») is a NEW text -> its search_candidates call
-    carries source_anchor='мадагаскар 2'."""
+    """After a «мадагаскар 2» (RU: "Madagascar 2") search a fragment answer
+    (here a clause about the scene where the song plays) is a NEW text -> its
+    search_candidates call carries source_anchor='мадагаскар 2'."""
     _SOURCE_ANCHOR[UID] = ("мадагаскар 2", time.time())
     mock_search = await _drive_message(
         "нет, ее включали когда угнали машину", _fake_out(), fake_config,
@@ -182,8 +182,7 @@ async def test_next_text_search_receives_anchor(fake_config):
 
 
 async def test_no_anchor_no_kwarg(fake_config):
-    """With nothing remembered the call shape stays the pre-П1 one: no
-    source_anchor kwarg at all."""
+    """With nothing remembered the call carries no source_anchor kwarg at all."""
     mock_search = await _drive_message(
         "бодрое как AC/DC", _fake_out(intent="mood"), fake_config, chat_id=458)
     mock_search.assert_awaited_once()
@@ -217,7 +216,7 @@ async def test_expired_anchor_not_supplied(fake_config):
 
 async def test_non_from_source_does_not_store():
     """similar/mood results and from_source without a source never touch the
-    store (the TTL is the only expiry — nothing else clears the anchor)."""
+    store (the TTL is the only expiry: nothing else clears the anchor)."""
     await _run_finish(_fake_out(intent="similar", reference={}))
     await _run_finish(_fake_out(intent="mood", reference={}))
     await _run_finish(_fake_out(reference={}))            # from_source, no source
@@ -226,7 +225,8 @@ async def test_non_from_source_does_not_store():
 
 
 async def test_new_command_clears_anchor():
-    """/new starts a fresh search — the remembered source dies with the context."""
+    """A fresh search starts with /new: the remembered source dies with the
+    context."""
     _SOURCE_ANCHOR[UID] = ("мадагаскар 2", time.time())
     update = MagicMock()
     update.effective_user = User(id=UID, is_bot=False, first_name="Test")
@@ -242,7 +242,7 @@ async def test_new_command_clears_anchor():
 # ════ 5. the ORIGINAL_QUERY guard ════
 
 def test_anchor_for_skips_refinement_envelope():
-    """A refine rewrite carries its own reference — the guard must yield None
+    """A refine rewrite carries its own reference: the guard must yield None
     even with a fresh anchor stored."""
     _SOURCE_ANCHOR[UID] = ("мадагаскар 2", time.time())
     envelope = ("ORIGINAL_QUERY: мадагаскар 2 трек\n\n"
