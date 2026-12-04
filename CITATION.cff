@@ -6,8 +6,8 @@ date-released: "2026-11-18"
 authors:
   - name: vonavikon
 type: software
-repository-code: "https://github.com/vonavikon/music-search-mate"
-url: "https://github.com/vonavikon/music-search-mate"
+repository-code: "https://github.com/vonavikon/music-search-mate-bot"
+url: "https://github.com/vonavikon/music-search-mate-bot"
 abstract: "Telegram bot and web app that find music from a plain-language description: an LLM turns the description into search queries, yt-dlp searches for and fetches the track, and the bot sends it back as a tagged audio file or as a video (files up to 2 GB via a local Bot API server). The web app (musicsearchmate.pro) runs the same search engine in the browser with a track card, a preview player, file download and share links."
 keywords:
   - telegram-bot

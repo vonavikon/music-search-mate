@@ -266,7 +266,7 @@ async def test_tag_top_tracks_cached_single_http_call(monkeypatch):
 
 # ════ MusicBrainz get_artist_bands (the solo-career novelty probe) ════
 
-_MB_UA = "music-search-mate/1.0 (github.com/vonavikon/music-search-mate)"
+_MB_UA = "music-search-mate/1.0 (github.com/vonavikon/music-search-mate-bot)"
 _GAHAN_MBID = "d547b148-cf1f-421b-9464-ce7411ba44b8"
 
 

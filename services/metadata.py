@@ -50,7 +50,7 @@ async def _obs_ext(call: str, fn, *args):
 # MusicBrainz ws/2 is open and keyless but REQUIRES a descriptive User-Agent
 # (the public service etiquette: contact info so abuse can be reported).
 _MB_BASE = "https://musicbrainz.org/ws/2"
-_MB_USER_AGENT = "music-search-mate/1.0 (github.com/vonavikon/music-search-mate)"
+_MB_USER_AGENT = "music-search-mate/1.0 (github.com/vonavikon/music-search-mate-bot)"
 # The artist-search gate: only a near-certain name match may feed the rels
 # lookup - a loose match would attribute somebody else's band memberships.
 _MB_SEARCH_MIN_SCORE = 90
